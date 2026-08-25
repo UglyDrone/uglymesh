@@ -1,0 +1,1587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MANET & RF Path Simulator</title>
+    <style>
+        :root {
+            --bg-color: #0b0f19;
+            --panel-bg: rgba(15, 23, 42, 0.85);
+            --panel-border: #1e293b;
+            --panel-header: #334155;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --accent-blue: #38bdf8;
+            --accent-hover: #0284c7;
+            --danger: #ef4444;
+            --success: #22c55e;
+            --warning: #f59e0b;
+        }
+
+        * {
+            box-sizing: border-box;
+            user-select: none;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Top Header / Control Bar */
+        header {
+            height: 52px;
+            background: #0f172a;
+            border-bottom: 1px solid var(--panel-border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            z-index: 10;
+        }
+
+        .title-area {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .title-area h1 {
+            margin: 0;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            color: var(--text-main);
+        }
+
+        .title-area .badge {
+            background: #0369a1;
+            color: #e0f2fe;
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-weight: 600;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .btn {
+            background: #1e293b;
+            color: var(--text-main);
+            border: 1px solid #334155;
+            padding: 6px 14px;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.15s ease;
+        }
+
+        .btn:hover {
+            background: #334155;
+            border-color: #475569;
+        }
+
+        .btn-primary {
+            background: #0284c7;
+            border-color: #38bdf8;
+            color: #ffffff;
+        }
+
+        .btn-primary:hover {
+            background: #0369a1;
+        }
+
+        .btn-danger {
+            background: rgba(239, 68, 68, 0.15);
+            border-color: rgba(239, 68, 68, 0.4);
+            color: #fca5a5;
+        }
+
+        .btn-danger:hover {
+            background: rgba(239, 68, 68, 0.3);
+        }
+
+        /* Dropdown Menu */
+        .dropdown {
+            position: relative;
+        }
+
+        .dropdown-menu {
+            position: absolute;
+            top: 100%;
+            right: 0;
+            margin-top: 6px;
+            background: #0f172a;
+            border: 1px solid var(--panel-border);
+            border-radius: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            display: none;
+            flex-direction: column;
+            width: 180px;
+            overflow: hidden;
+            z-index: 100;
+        }
+
+        .dropdown-menu.show {
+            display: flex;
+        }
+
+        .dropdown-item {
+            padding: 8px 14px;
+            font-size: 13px;
+            color: var(--text-main);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            transition: background 0.1s;
+        }
+
+        .dropdown-item:hover {
+            background: #1e293b;
+            color: var(--accent-blue);
+        }
+
+        /* Main Workspace */
+        #workspace {
+            flex: 1;
+            position: relative;
+            width: 100%;
+            height: calc(100vh - 52px);
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        /* Side Properties Panel */
+        .properties-panel {
+            position: absolute;
+            top: 16px;
+            right: 16px;
+            width: 320px;
+            max-height: calc(100% - 32px);
+            background: var(--panel-bg);
+            backdrop-filter: blur(12px);
+            border: 1px solid var(--panel-border);
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+            display: none;
+            flex-direction: column;
+            z-index: 20;
+            overflow-y: auto;
+        }
+
+        .properties-panel.show {
+            display: flex;
+        }
+
+        .panel-header {
+            padding: 12px 16px;
+            background: rgba(30, 41, 59, 0.6);
+            border-bottom: 1px solid var(--panel-border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .panel-header h3 {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--accent-blue);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .close-btn {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            font-size: 18px;
+            cursor: pointer;
+            padding: 0 4px;
+        }
+
+        .close-btn:hover {
+            color: var(--text-main);
+        }
+
+        .panel-body {
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
+        label {
+            font-size: 12px;
+            font-weight: 500;
+            color: var(--text-muted);
+        }
+
+        input[type="text"], input[type="number"], select {
+            background: #0f172a;
+            border: 1px solid #334155;
+            color: var(--text-main);
+            padding: 7px 10px;
+            border-radius: 6px;
+            font-size: 13px;
+            outline: none;
+            width: 100%;
+            transition: border-color 0.15s;
+        }
+
+        input[type="text"]:focus, input[type="number"]:focus, select:focus {
+            border-color: var(--accent-blue);
+        }
+
+        input[type="range"] {
+            accent-color: var(--accent-blue);
+            width: 100%;
+            margin-top: 4px;
+        }
+
+        .calc-box {
+            background: #090d16;
+            border: 1px solid #1e293b;
+            border-radius: 6px;
+            padding: 10px 12px;
+            font-family: monospace;
+            font-size: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .calc-row {
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .calc-row span:first-child {
+            color: var(--text-muted);
+        }
+
+        .calc-row span:last-child {
+            color: var(--text-main);
+            font-weight: 600;
+        }
+
+        .status-pill {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .status-strong { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
+        .status-good { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
+        .status-marginal { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+        .status-weak { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+        .status-unusable { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+
+        /* Floating Overlay Controls / Scale Indicator */
+        .overlay-legend {
+            position: absolute;
+            bottom: 16px;
+            left: 16px;
+            background: var(--panel-bg);
+            backdrop-filter: blur(8px);
+            border: 1px solid var(--panel-border);
+            border-radius: 8px;
+            padding: 10px 14px;
+            font-size: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            pointer-events: none;
+        }
+
+        .legend-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .legend-color {
+            width: 14px;
+            height: 3px;
+            border-radius: 2px;
+        }
+
+        .scale-indicator {
+            position: absolute;
+            bottom: 16px;
+            right: 16px;
+            background: var(--panel-bg);
+            border: 1px solid var(--panel-border);
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 12px;
+            color: var(--text-muted);
+            font-family: monospace;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .scale-bar {
+            width: 100px;
+            height: 4px;
+            background: var(--accent-blue);
+            border-left: 2px solid var(--text-main);
+            border-right: 2px solid var(--text-main);
+        }
+    </style>
+</head>
+<body>
+
+    <header>
+        <div class="title-area">
+            <h1>MANET & RF Path Simulator</h1>
+            <span class="badge">v0.1.0</span>
+        </div>
+        <div class="toolbar">
+            <div class="dropdown">
+                <button class="btn btn-primary" onclick="toggleAddMenu(event)">+ Add Element ▾</button>
+                <div class="dropdown-menu" id="addMenu">
+                    <div class="dropdown-item" onclick="addNode('dual')">📡 Dual-Band Node (2.4G/5G)</div>
+                    <div class="dropdown-item" onclick="addNode('triple')">🌐 Triple-Band HaLow (900M/2.4G/5G)</div>
+                    <div class="dropdown-item" onclick="addObstacle('building')">🏢 Building (20 dB)</div>
+                    <div class="dropdown-item" onclick="addObstacle('trees')">🌲 Tree Stand (10 dB)</div>
+                    <div class="dropdown-item" onclick="addObstacle('light_wall')">🧱 Light Wall (5 dB)</div>
+                </div>
+            </div>
+            <button class="btn btn-danger" id="deleteBtn" onclick="deleteSelected()" style="display: none;">🗑 Delete</button>
+            <button class="btn" onclick="resetScenario()">🔄 Reset</button>
+        </div>
+    </header>
+
+    <div id="workspace">
+        <canvas id="simCanvas"></canvas>
+
+        <!-- Properties Panel -->
+        <div class="properties-panel" id="propPanel">
+            <div class="panel-header">
+                <h3 id="panelTitle">Node Properties</h3>
+                <button class="close-btn" onclick="deselectObject()">&times;</button>
+            </div>
+            <div class="panel-body" id="panelBody">
+                <!-- Dynamically injected via JS -->
+            </div>
+        </div>
+
+        <!-- Legend Overlay -->
+        <div class="overlay-legend">
+            <div style="font-weight: 600; color: var(--text-main); margin-bottom: 2px;">RF Link Quality</div>
+            <div class="legend-row"><div class="legend-color" style="background: #22c55e;"></div> Strong (> -70 dBm)</div>
+            <div class="legend-row"><div class="legend-color" style="background: #38bdf8;"></div> Good (-70 to -80 dBm)</div>
+            <div class="legend-row"><div class="legend-color" style="background: #f59e0b;"></div> Marginal (-80 to -87 dBm)</div>
+            <div class="legend-row"><div class="legend-color" style="background: #ef4444;"></div> Weak (-87 to -90 dBm)</div>
+            <div class="legend-row" style="margin-top: 4px; border-top: 1px solid #1e293b; padding-top: 4px;">
+                <div class="legend-color" style="border-top: 2px stroke #ffffff; border-style: stroke; height: 0; background: #ffffff;"></div> Active Route Flow (Dots)
+            </div>
+        </div>
+
+        <!-- Scale Indicator -->
+        <div class="scale-indicator">
+            <div class="scale-bar"></div>
+            <span>100 px = 1.0 km</span>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * MANET & RF Path Simulator Core JavaScript
+         * Clean Architecture: RF Core -> Topology & Routing -> Engine & Rendering -> UI Controllers
+         */
+
+        // ==========================================
+        // 1. CONSTANTS & CONFIGURATION
+        // ==========================================
+        const CONFIG = {
+            PX_PER_KM: 100.0, // 100 pixels = 1.0 km
+            THRESHOLDS: {
+                STRONG: -70.0,
+                GOOD: -80.0,
+                MARGINAL: -87.0,
+                SENSITIVITY_DEFAULT: -90.0
+            },
+            LINK_COSTS: {
+                STRONG: 100,
+                GOOD: 150,
+                MARGINAL: 300,
+                WEAK: 700,
+                UNUSABLE: Infinity
+            },
+            COLORS: {
+                STRONG: "#22c55e",
+                GOOD: "#38bdf8",
+                MARGINAL: "#f59e0b",
+                WEAK: "#ef4444",
+                UNUSABLE: "#475569",
+                ROUTE: "#a855f7",
+                NODE_BG: "#1e293b",
+                NODE_STROKE: "#38bdf8",
+                NODE_SELECTED: "#00f0ff"
+            },
+            OBSTACLE_PRESETS: {
+                building: { name: "Building", width: 140, height: 90, attenuationDb: 20.0, color: "rgba(100, 116, 139, 0.4)", stroke: "#64748b" },
+                trees: { name: "Tree Stand", width: 150, height: 110, attenuationDb: 10.0, color: "rgba(34, 197, 94, 0.25)", stroke: "#22c55e" },
+                light_wall: { name: "Light Wall", width: 180, height: 30, attenuationDb: 5.0, color: "rgba(245, 158, 11, 0.25)", stroke: "#f59e0b" },
+                custom: { name: "Obstacle", width: 120, height: 80, attenuationDb: 15.0, color: "rgba(168, 85, 247, 0.25)", stroke: "#a855f7" }
+            }
+        };
+
+        // ==========================================
+        // 2. STATE MANAGEMENT & WORLD DATA MODEL
+        // ==========================================
+        class World {
+            constructor() {
+                this.nodes = [];
+                this.obstacles = [];
+                this.selectedObject = null; // Node, Obstacle, or Link
+                this.nodeCounter = 0;
+            }
+
+            addNode(x, y, name = null, nodeType = 'dual') {
+                this.nodeCounter++;
+                const id = `node-${Date.now()}-${this.nodeCounter}`;
+                const defaultName = name || `${(nodeType === 'halow' || nodeType === 'triple') ? 'HaLow Node' : 'Node'} ${String.fromCharCode(64 + (this.nodes.length + 1))}`;
+                
+                const radios = [];
+                if (nodeType === 'halow' || nodeType === 'triple') {
+                    // Radio 0: Quectel FGH100M-H (900 MHz Wi-Fi HaLow MM6108)
+                    radios.push({
+                        id: 'radio-halow',
+                        name: '900 MHz HaLow (FGH100M-H)',
+                        frequencyMHz: 915,
+                        bandwidthMHz: 2,
+                        txPowerDbm: 27, // Quectel FGH100M-H high-power 27 dBm
+                        rxSensitivityDbm: -100,
+                        antenna: {
+                            type: 'omni',
+                            gainDbi: 3,
+                            bearingDeg: 0,
+                            beamwidthDeg: 60
+                        }
+                    });
+                }
+
+                // Radio 2.4 GHz MANET
+                radios.push({
+                    id: 'radio-2g',
+                    name: '2.4 GHz MANET',
+                    frequencyMHz: 2412,
+                    bandwidthMHz: 20,
+                    txPowerDbm: 20,
+                    rxSensitivityDbm: -92,
+                    antenna: {
+                        type: 'omni',
+                        gainDbi: 5,
+                        bearingDeg: 0,
+                        beamwidthDeg: 60
+                    }
+                });
+
+                // Radio 5.8 GHz MANET
+                radios.push({
+                    id: 'radio-5g',
+                    name: '5.8 GHz MANET',
+                    frequencyMHz: 5825,
+                    bandwidthMHz: 40,
+                    txPowerDbm: 23,
+                    rxSensitivityDbm: -88,
+                    antenna: {
+                        type: 'omni',
+                        gainDbi: 6,
+                        bearingDeg: 0,
+                        beamwidthDeg: 60
+                    }
+                });
+
+                const node = {
+                    id,
+                    name: defaultName,
+                    type: 'node',
+                    nodeType: (nodeType === 'halow' || nodeType === 'triple') ? 'triple' : 'dual',
+                    position: { x, y, altitude: 0 },
+                    radios
+                };
+                this.nodes.push(node);
+                return node;
+            }
+
+            addObstacle(presetKey, x, y) {
+                const preset = CONFIG.OBSTACLE_PRESETS[presetKey] || CONFIG.OBSTACLE_PRESETS.building;
+                const id = `obstacle-${Date.now()}`;
+                const obstacle = {
+                    id,
+                    type: 'obstacle',
+                    presetKey,
+                    name: preset.name,
+                    x,
+                    y,
+                    width: preset.width,
+                    height: preset.height,
+                    attenuationDb: preset.attenuationDb,
+                    color: preset.color,
+                    stroke: preset.stroke
+                };
+                this.obstacles.push(obstacle);
+                return obstacle;
+            }
+
+            removeObject(obj) {
+                if (!obj) return;
+                if (obj.type === 'node') {
+                    this.nodes = this.nodes.filter(n => n.id !== obj.id);
+                } else if (obj.type === 'obstacle') {
+                    this.obstacles = this.obstacles.filter(o => o.id !== obj.id);
+                }
+                if (this.selectedObject === obj) {
+                    this.selectedObject = null;
+                }
+            }
+
+            reset() {
+                this.nodes = [];
+                this.obstacles = [];
+                this.selectedObject = null;
+                this.nodeCounter = 0;
+
+                // Initial Scenario: Node A and Node B connected
+                const nA = this.addNode(220, 300, "Node A");
+                const nB = this.addNode(620, 300, "Node B");
+            }
+        }
+
+        const world = new World();
+
+        // ==========================================
+        // 3. RF PROPAGATION CALCULATOR
+        // ==========================================
+        const RF = {
+            /**
+             * Euclidean distance in kilometers based on canvas position and map scale.
+             */
+            distanceKm(pos1, pos2) {
+                const dx = pos2.x - pos1.x;
+                const dy = pos2.y - pos1.y;
+                const pxDist = Math.sqrt(dx * dx + dy * dy);
+                return Math.max(0.001, pxDist / CONFIG.PX_PER_KM);
+            },
+
+            /**
+             * Free Space Path Loss (FSPL) in dB:
+             * FSPL(dB) = 32.44 + 20*log10(distance_km) + 20*log10(frequency_MHz)
+             */
+            freeSpacePathLoss(distanceKm, frequencyMHz) {
+                return 32.44 + (20 * Math.log10(distanceKm)) + (20 * Math.log10(frequencyMHz));
+            },
+
+            /**
+             * Calculates effective antenna gain considering directional pattern and bearing.
+             */
+            antennaGain(antenna, txPos, rxPos) {
+                if (antenna.type !== 'directional') {
+                    return antenna.gainDbi;
+                }
+
+                // Calculate angle from txPos to rxPos
+                const dx = rxPos.x - txPos.x;
+                const dy = rxPos.y - txPos.y;
+                let angleDeg = Math.atan2(dy, dx) * (180 / Math.PI);
+                if (angleDeg < 0) angleDeg += 360;
+
+                // Angle offset relative to antenna bearing
+                let diff = Math.abs(angleDeg - antenna.bearingDeg) % 360;
+                if (diff > 180) diff = 360 - diff;
+
+                const halfBeam = antenna.beamwidthDeg / 2.0;
+                if (diff <= halfBeam) {
+                    return antenna.gainDbi; // Inside main lobe
+                } else {
+                    // Side/back lobe attenuation (-20 dB drop)
+                    return Math.max(-15, antenna.gainDbi - 20);
+                }
+            },
+
+            /**
+             * Checks line segment intersection with rectangle obstacle.
+             */
+            segmentIntersectsRect(p1, p2, rect) {
+                const rLeft = rect.x - rect.width / 2;
+                const rRight = rect.x + rect.width / 2;
+                const rTop = rect.y - rect.height / 2;
+                const rBottom = rect.y + rect.height / 2;
+
+                // Line segment bounds check
+                if (Math.max(p1.x, p2.x) < rLeft || Math.min(p1.x, p2.x) > rRight ||
+                    Math.max(p1.y, p2.y) < rTop || Math.min(p1.y, p2.y) > rBottom) {
+                    return false;
+                }
+
+                // Helper line-segment intersection
+                const lineIntersectsLine = (x1, y1, x2, y2, x3, y3, x4, y4) => {
+                    const denom = (y4 - y3) * (x2 - x1) - (x4 - x3) * (y2 - y1);
+                    if (denom === 0) return false;
+                    const ua = ((x4 - x3) * (y1 - y3) - (y4 - y3) * (x1 - x3)) / denom;
+                    const ub = ((x2 - x1) * (y1 - y3) - (y2 - y1) * (x1 - x3)) / denom;
+                    return (ua >= 0 && ua <= 1 && ub >= 0 && ub <= 1);
+                };
+
+                // Check 4 rect edges
+                return lineIntersectsLine(p1.x, p1.y, p2.x, p2.y, rLeft, rTop, rRight, rTop) ||
+                       lineIntersectsLine(p1.x, p1.y, p2.x, p2.y, rRight, rTop, rRight, rBottom) ||
+                       lineIntersectsLine(p1.x, p1.y, p2.x, p2.y, rRight, rBottom, rLeft, rBottom) ||
+                       lineIntersectsLine(p1.x, p1.y, p2.x, p2.y, rLeft, rBottom, rLeft, rTop);
+            },
+
+            /**
+             * Calculates total obstacle attenuation along path p1 -> p2.
+             */
+            obstacleLoss(p1, p2, obstacles) {
+                let totalLossDb = 0.0;
+                for (const obs of obstacles) {
+                    if (this.segmentIntersectsRect(p1, p2, obs)) {
+                        totalLossDb += obs.attenuationDb;
+                    }
+                }
+                return totalLossDb;
+            },
+
+            /**
+             * Calculates thermal noise, SNR, and theoretical pessimistic effective bandwidth (Mbps)
+             * Supports standard 802.11n/ac and 802.11ah Sub-GHz Wi-Fi HaLow puncture rates.
+             */
+            calculatePessimisticBandwidth(rxSignalDbm, bandwidthMHz, rxSensitivityDbm, frequencyMHz = 2412) {
+                if (rxSignalDbm < rxSensitivityDbm) {
+                    return {
+                        thermalNoiseDbm: -100,
+                        noiseFloorDbm: -95,
+                        snrDb: 0,
+                        shannonMbps: 0,
+                        maxMcsCapMbps: 0,
+                        throughputMbps: 0
+                    };
+                }
+
+                const bwHz = bandwidthMHz * 1e6;
+                const thermalNoiseDbm = -174.0 + (10.0 * Math.log10(bwHz));
+                const noiseFloorDbm = thermalNoiseDbm + 5.0; // 5 dB Receiver Noise Figure
+                const snrDb = Math.max(0, rxSignalDbm - noiseFloorDbm);
+
+                const snrLinear = Math.pow(10, snrDb / 10.0);
+                const shannonMbps = (bwHz * Math.log2(1.0 + snrLinear)) / 1e6;
+
+                let maxMcsCapMbps = 72.2;
+                if (frequencyMHz < 1000) {
+                    // 802.11ah Wi-Fi HaLow MCS Caps (1x1 SISO 902-928 MHz)
+                    if (bandwidthMHz <= 1) maxMcsCapMbps = 4.33;
+                    else if (bandwidthMHz <= 2) maxMcsCapMbps = 8.67;
+                    else if (bandwidthMHz <= 4) maxMcsCapMbps = 18.0;
+                    else if (bandwidthMHz <= 8) maxMcsCapMbps = 38.7;
+                } else {
+                    // 802.11n/ac Wi-Fi MCS Caps
+                    if (bandwidthMHz <= 5) maxMcsCapMbps = 15.0;
+                    else if (bandwidthMHz <= 10) maxMcsCapMbps = 32.5;
+                    else if (bandwidthMHz <= 20) maxMcsCapMbps = 72.2;
+                    else if (bandwidthMHz <= 40) maxMcsCapMbps = 150.0;
+                    else if (bandwidthMHz <= 80) maxMcsCapMbps = 433.3;
+                }
+
+                const throughputMbps = Math.min(maxMcsCapMbps, shannonMbps * 0.50);
+
+                return {
+                    thermalNoiseDbm,
+                    noiseFloorDbm,
+                    snrDb,
+                    shannonMbps,
+                    maxMcsCapMbps,
+                    throughputMbps: Math.max(0, throughputMbps)
+                };
+            },
+
+            calculateSingleRadioLink(nodeA, radioA, nodeB, radioB, obstacles) {
+                const distanceKm = this.distanceKm(nodeA.position, nodeB.position);
+                const freqMHz = radioA.frequencyMHz;
+                const fsplDb = this.freeSpacePathLoss(distanceKm, freqMHz);
+
+                const txGainDbi = this.antennaGain(radioA.antenna, nodeA.position, nodeB.position);
+                const rxGainDbi = this.antennaGain(radioB.antenna, nodeB.position, nodeA.position);
+
+                const obsLossDb = this.obstacleLoss(nodeA.position, nodeB.position, obstacles);
+
+                const rxSignalDbm = radioA.txPowerDbm + txGainDbi + rxGainDbi - fsplDb - obsLossDb;
+                const linkMarginDb = rxSignalDbm - radioB.rxSensitivityDbm;
+
+                const bwInfo = this.calculatePessimisticBandwidth(rxSignalDbm, radioA.bandwidthMHz, radioB.rxSensitivityDbm, freqMHz);
+
+                let status = "unusable";
+                let color = CONFIG.COLORS.UNUSABLE;
+                let cost = CONFIG.LINK_COSTS.UNUSABLE;
+
+                if (rxSignalDbm >= CONFIG.THRESHOLDS.STRONG) {
+                    status = "strong";
+                    color = CONFIG.COLORS.STRONG;
+                    cost = CONFIG.LINK_COSTS.STRONG;
+                } else if (rxSignalDbm >= CONFIG.THRESHOLDS.GOOD) {
+                    status = "good";
+                    color = CONFIG.COLORS.GOOD;
+                    cost = CONFIG.LINK_COSTS.GOOD;
+                } else if (rxSignalDbm >= CONFIG.THRESHOLDS.MARGINAL) {
+                    status = "marginal";
+                    color = CONFIG.COLORS.MARGINAL;
+                    cost = CONFIG.LINK_COSTS.MARGINAL;
+                } else if (rxSignalDbm >= radioB.rxSensitivityDbm) {
+                    status = "weak";
+                    color = CONFIG.COLORS.WEAK;
+                    cost = CONFIG.LINK_COSTS.WEAK;
+                }
+
+                return {
+                    radioName: radioA.name || 'Radio',
+                    frequencyMHz: freqMHz,
+                    bandwidthMHz: radioA.bandwidthMHz,
+                    txPowerDbm: radioA.txPowerDbm,
+                    txGainDbi,
+                    rxGainDbi,
+                    fsplDb,
+                    obsLossDb,
+                    rxSignalDbm,
+                    linkMarginDb,
+                    status,
+                    color,
+                    cost,
+                    usable: rxSignalDbm >= radioB.rxSensitivityDbm,
+                    bwInfo
+                };
+            },
+
+            findMatchingRadio(node, bandType) {
+                if (!node || !node.radios) return null;
+                return node.radios.find(r => {
+                    if (bandType === 'halow') return r.frequencyMHz < 1000;
+                    if (bandType === '2g') return r.frequencyMHz >= 1800 && r.frequencyMHz <= 3000;
+                    if (bandType === '5g') return r.frequencyMHz >= 4900 && r.frequencyMHz <= 6000;
+                    return false;
+                }) || null;
+            },
+
+            /**
+             * Full Multi-Radio RF Link Calculation for Node A -> Node B
+             * Evaluates compatible radio links for 900 MHz HaLow, 2.4 GHz, and 5.8 GHz.
+             */
+            calculateLink(nodeA, nodeB, obstacles) {
+                const distanceKm = this.distanceKm(nodeA.position, nodeB.position);
+                
+                const rHalowA = this.findMatchingRadio(nodeA, 'halow');
+                const rHalowB = this.findMatchingRadio(nodeB, 'halow');
+                const radioHalowLink = (rHalowA && rHalowB) ? this.calculateSingleRadioLink(nodeA, rHalowA, nodeB, rHalowB, obstacles) : null;
+
+                const r2gA = this.findMatchingRadio(nodeA, '2g');
+                const r2gB = this.findMatchingRadio(nodeB, '2g');
+                const radio2gLink = (r2gA && r2gB) ? this.calculateSingleRadioLink(nodeA, r2gA, nodeB, r2gB, obstacles) : null;
+
+                const r5gA = this.findMatchingRadio(nodeA, '5g');
+                const r5gB = this.findMatchingRadio(nodeB, '5g');
+                const radio5gLink = (r5gA && r5gB) ? this.calculateSingleRadioLink(nodeA, r5gA, nodeB, r5gB, obstacles) : null;
+
+                // Determine best compatible link overall for MANET routing
+                const candidateLinks = [radioHalowLink, radio2gLink, radio5gLink].filter(l => l && l.usable);
+                candidateLinks.sort((a, b) => a.cost - b.cost);
+
+                const bestLink = candidateLinks.length > 0 ? candidateLinks[0] : (radioHalowLink || radio2gLink || radio5gLink);
+                const usable = candidateLinks.length > 0;
+
+                return {
+                    nodeA,
+                    nodeB,
+                    distanceKm,
+                    radioHalow: radioHalowLink,
+                    radio2g: radio2gLink,
+                    radio5g: radio5gLink,
+                    status: bestLink ? bestLink.status : 'unusable',
+                    color: bestLink ? bestLink.color : CONFIG.COLORS.UNUSABLE,
+                    cost: bestLink ? bestLink.cost : CONFIG.LINK_COSTS.UNUSABLE,
+                    usable
+                };
+            }
+        };
+
+        // ==========================================
+        // 4. TOPOLOGY ENGINE & SHORTEST PATH ROUTER
+        // ==========================================
+        const Topology = {
+            computeAllLinks(nodes, obstacles) {
+                const links = [];
+                for (let i = 0; i < nodes.length; i++) {
+                    for (let j = i + 1; j < nodes.length; j++) {
+                        const link = RF.calculateLink(nodes[i], nodes[j], obstacles);
+                        links.push(link);
+                    }
+                }
+                return links;
+            },
+
+            /**
+             * Computes shortest path between startNode and endNode using Dijkstra algorithm.
+             */
+            shortestPath(nodes, links, startNode, endNode) {
+                if (!startNode || !endNode || startNode.id === endNode.id) return [];
+
+                const distances = {};
+                const previous = {};
+                const unvisited = new Set();
+
+                nodes.forEach(node => {
+                    distances[node.id] = Infinity;
+                    previous[node.id] = null;
+                    unvisited.add(node.id);
+                });
+
+                distances[startNode.id] = 0;
+
+                while (unvisited.size > 0) {
+                    // Find node with minimum distance
+                    let currentId = null;
+                    let minDistance = Infinity;
+                    unvisited.forEach(id => {
+                        if (distances[id] < minDistance) {
+                            minDistance = distances[id];
+                            currentId = id;
+                        }
+                    });
+
+                    if (currentId === null || minDistance === Infinity) break;
+                    if (currentId === endNode.id) break;
+
+                    unvisited.delete(currentId);
+
+                    // Find neighbors
+                    links.forEach(link => {
+                        if (!link.usable) return;
+
+                        let neighborId = null;
+                        if (link.nodeA.id === currentId) neighborId = link.nodeB.id;
+                        else if (link.nodeB.id === currentId) neighborId = link.nodeA.id;
+
+                        if (neighborId && unvisited.has(neighborId)) {
+                            const alt = distances[currentId] + link.cost;
+                            if (alt < distances[neighborId]) {
+                                distances[neighborId] = alt;
+                                previous[neighborId] = currentId;
+                            }
+                        }
+                    });
+                }
+
+                // Reconstruct path
+                const pathNodes = [];
+                let curr = endNode.id;
+                if (previous[curr] !== null || curr === startNode.id) {
+                    while (curr !== null) {
+                        pathNodes.unshift(curr);
+                        curr = previous[curr];
+                    }
+                }
+
+                return pathNodes.length > 1 ? pathNodes : [];
+            }
+        };
+
+        // ==========================================
+        // 5. CANVAS RENDERER ENGINE
+        // ==========================================
+        class Renderer {
+            constructor(canvas) {
+                this.canvas = canvas;
+                this.ctx = canvas.getContext('2d');
+                this.animTime = 0;
+            }
+
+            resize() {
+                const dpr = window.devicePixelRatio || 1;
+                const rect = this.canvas.parentElement.getBoundingClientRect();
+                this.canvas.width = rect.width * dpr;
+                this.canvas.height = rect.height * dpr;
+                this.ctx.scale(dpr, dpr);
+            }
+
+            render(world, links, activeRouteNodeIds) {
+                const ctx = this.ctx;
+                const width = this.canvas.width / (window.devicePixelRatio || 1);
+                const height = this.canvas.height / (window.devicePixelRatio || 1);
+
+                this.animTime += 0.02;
+
+                ctx.clearRect(0, 0, width, height);
+
+                // 1. Draw Grid Background
+                this.drawGrid(width, height);
+
+                // 2. Draw Obstacles
+                world.obstacles.forEach(obs => this.drawObstacle(obs));
+
+                // 3. Draw Radio Links
+                links.forEach(link => this.drawLink(link));
+
+                // 4. Draw Active Route Highlight
+                this.drawActiveRoute(world.nodes, links, activeRouteNodeIds);
+
+                // 5. Draw Antennas & Node Icons
+                world.nodes.forEach(node => this.drawNode(node));
+            }
+
+            drawGrid(width, height) {
+                const ctx = this.ctx;
+                const gridSize = 50;
+                ctx.strokeStyle = "rgba(30, 41, 59, 0.4)";
+                ctx.lineWidth = 1;
+
+                ctx.beginPath();
+                for (let x = 0; x < width; x += gridSize) {
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, height);
+                }
+                for (let y = 0; y < height; y += gridSize) {
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(width, y);
+                }
+                ctx.stroke();
+            }
+
+            drawObstacle(obs) {
+                const ctx = this.ctx;
+                const isSelected = world.selectedObject === obs;
+
+                ctx.save();
+                ctx.translate(obs.x, obs.y);
+
+                // Filled box
+                ctx.fillStyle = obs.color;
+                ctx.fillRect(-obs.width / 2, -obs.height / 2, obs.width, obs.height);
+
+                // Border
+                ctx.strokeStyle = isSelected ? CONFIG.COLORS.NODE_SELECTED : obs.stroke;
+                ctx.lineWidth = isSelected ? 3 : 2;
+                ctx.strokeRect(-obs.width / 2, -obs.height / 2, obs.width, obs.height);
+
+                // Label & Attenuation
+                ctx.fillStyle = "#f8fafc";
+                ctx.font = "bold 12px sans-serif";
+                ctx.textAlign = "center";
+                ctx.fillText(obs.name, 0, -4);
+                ctx.fillStyle = "#94a3b8";
+                ctx.font = "11px monospace";
+                ctx.fillText(`-${obs.attenuationDb} dB`, 0, 12);
+
+                ctx.restore();
+            }
+
+            drawLink(link) {
+                const ctx = this.ctx;
+                const p1 = link.nodeA.position;
+                const p2 = link.nodeB.position;
+                const isSelected = world.selectedObject === link;
+
+                ctx.save();
+
+                // Line style based on link status
+                ctx.strokeStyle = link.color;
+                ctx.lineWidth = isSelected ? 4 : (link.usable ? 2.5 : 1);
+
+                if (!link.usable) {
+                    ctx.setLineDash([4, 6]);
+                }
+
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Midpoint distance and multi-band throughput label
+                const midX = (p1.x + p2.x) / 2;
+                const midY = (p1.y + p2.y) / 2;
+
+                const rh = link.radioHalow;
+                const r2g = link.radio2g;
+                const r5g = link.radio5g;
+
+                const parts = [];
+                if (rh) parts.push(rh.usable ? `HaLow: ${rh.rxSignalDbm.toFixed(0)}dBm (${rh.bwInfo.throughputMbps.toFixed(1)}M)` : `HaLow: N/A`);
+                if (r2g) parts.push(r2g.usable ? `2.4G: ${r2g.rxSignalDbm.toFixed(0)}dBm (${r2g.bwInfo.throughputMbps.toFixed(1)}M)` : `2.4G: N/A`);
+                if (r5g) parts.push(r5g.usable ? `5G: ${r5g.rxSignalDbm.toFixed(0)}dBm (${r5g.bwInfo.throughputMbps.toFixed(1)}M)` : `5G: N/A`);
+
+                const labelText = `${link.distanceKm.toFixed(2)} km | ${parts.join(" | ")}`;
+
+                ctx.font = "11px monospace";
+                const textWidth = ctx.measureText(labelText).width;
+
+                ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+                ctx.fillRect(midX - textWidth / 2 - 6, midY - 10, textWidth + 12, 20);
+
+                ctx.strokeStyle = isSelected ? CONFIG.COLORS.NODE_SELECTED : "rgba(51, 65, 85, 0.8)";
+                ctx.lineWidth = 1;
+                ctx.strokeRect(midX - textWidth / 2 - 6, midY - 10, textWidth + 12, 20);
+
+                ctx.fillStyle = link.usable ? "#f8fafc" : "#94a3b8";
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText(labelText, midX, midY);
+
+                ctx.restore();
+            }
+
+            drawActiveRoute(nodes, links, pathNodeIds) {
+                if (!pathNodeIds || pathNodeIds.length < 2) return;
+
+                const ctx = this.ctx;
+                const nodeMap = new Map(nodes.map(n => [n.id, n]));
+
+                ctx.save();
+
+                // Dotted overlay line along active multihop path
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([4, 6]);
+
+                ctx.beginPath();
+                for (let i = 0; i < pathNodeIds.length - 1; i++) {
+                    const n1 = nodeMap.get(pathNodeIds[i]);
+                    const n2 = nodeMap.get(pathNodeIds[i + 1]);
+                    if (n1 && n2) {
+                        ctx.moveTo(n1.position.x, n1.position.y);
+                        ctx.lineTo(n2.position.x, n2.position.y);
+                    }
+                }
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Animated flow dots along route over the link's native RF color
+                const numDots = 3;
+                for (let i = 0; i < pathNodeIds.length - 1; i++) {
+                    const n1 = nodeMap.get(pathNodeIds[i]);
+                    const n2 = nodeMap.get(pathNodeIds[i + 1]);
+                    if (n1 && n2) {
+                        for (let d = 0; d < numDots; d++) {
+                            const progress = (this.animTime * 0.8 + (i * 0.4) + (d / numDots)) % 1.0;
+                            const dotX = n1.position.x + (n2.position.x - n1.position.x) * progress;
+                            const dotY = n1.position.y + (n2.position.y - n1.position.y) * progress;
+
+                            ctx.fillStyle = "#ffffff";
+                            ctx.shadowColor = "#38bdf8";
+                            ctx.shadowBlur = 6;
+                            ctx.beginPath();
+                            ctx.arc(dotX, dotY, 3.5, 0, Math.PI * 2);
+                            ctx.fill();
+                        }
+                    }
+                }
+
+                ctx.restore();
+            }
+
+            drawNode(node) {
+                const ctx = this.ctx;
+                const { x, y } = node.position;
+                const isSelected = world.selectedObject === node;
+                const radio = node.radios[0];
+
+                ctx.save();
+                ctx.translate(x, y);
+
+                // 1. Directional Antenna Cone Visualization
+                if (radio && radio.antenna && radio.antenna.type === 'directional') {
+                    ctx.save();
+                    const bearingRad = radio.antenna.bearingDeg * (Math.PI / 180);
+                    const halfBeamRad = (radio.antenna.beamwidthDeg / 2) * (Math.PI / 180);
+
+                    ctx.fillStyle = "rgba(56, 189, 248, 0.15)";
+                    ctx.strokeStyle = "rgba(56, 189, 248, 0.5)";
+                    ctx.lineWidth = 1.5;
+
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.arc(0, 0, 120, bearingRad - halfBeamRad, bearingRad + halfBeamRad);
+                    ctx.closePath();
+                    ctx.fill();
+                    ctx.stroke();
+
+                    // Direction vector line
+                    ctx.strokeStyle = "#38bdf8";
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.lineTo(Math.cos(bearingRad) * 45, Math.sin(bearingRad) * 45);
+                    ctx.stroke();
+
+                    ctx.restore();
+                }
+
+                // 2. Pulse ring on selected
+                if (isSelected) {
+                    const pulseRadius = 24 + Math.sin(this.animTime * 4) * 3;
+                    ctx.strokeStyle = CONFIG.COLORS.NODE_SELECTED;
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, pulseRadius, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+
+                // 3. Node Base Circle
+                ctx.fillStyle = CONFIG.COLORS.NODE_BG;
+                ctx.strokeStyle = isSelected ? CONFIG.COLORS.NODE_SELECTED : (node.nodeType === 'triple' ? '#00f0ff' : CONFIG.COLORS.NODE_STROKE);
+                ctx.lineWidth = 2.5;
+                ctx.beginPath();
+                ctx.arc(0, 0, 18, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+
+                // 4. Antenna Icon Drawing
+                ctx.strokeStyle = node.nodeType === 'triple' ? '#38bdf8' : '#f8fafc';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                // Vertical mast
+                ctx.moveTo(0, 4);
+                ctx.lineTo(0, -8);
+                // Antenna V-wings
+                ctx.moveTo(-6, -14);
+                ctx.lineTo(0, -8);
+                ctx.lineTo(6, -14);
+                ctx.stroke();
+
+                // 5. Node Name Label
+                ctx.fillStyle = "#f8fafc";
+                ctx.font = "bold 13px sans-serif";
+                ctx.textAlign = "center";
+                ctx.fillText(node.name, 0, 34);
+
+                ctx.restore();
+            }
+        }
+
+        // ==========================================
+        // 6. UI CONTROLLER & INTERACTION ENGINE
+        // ==========================================
+        const canvasEl = document.getElementById('simCanvas');
+        const renderer = new Renderer(canvasEl);
+
+        let isDragging = false;
+        let dragTarget = null;
+        let dragOffset = { x: 0, y: 0 };
+        let activeLinks = [];
+
+        function init() {
+            window.addEventListener('resize', () => renderer.resize());
+            renderer.resize();
+
+            world.reset();
+            setupEventListeners();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function setupEventListeners() {
+            canvasEl.addEventListener('mousedown', onMouseDown);
+            canvasEl.addEventListener('mousemove', onMouseMove);
+            window.addEventListener('mouseup', onMouseUp);
+
+            // Close dropdown when clicking outside
+            window.addEventListener('click', (e) => {
+                const addMenu = document.getElementById('addMenu');
+                if (!e.target.closest('.dropdown')) {
+                    addMenu.classList.remove('show');
+                }
+            });
+        }
+
+        function toggleAddMenu(e) {
+            e.stopPropagation();
+            const addMenu = document.getElementById('addMenu');
+            addMenu.classList.toggle('show');
+        }
+
+        function addNode(type = 'dual') {
+            document.getElementById('addMenu').classList.remove('show');
+            const node = world.addNode(300 + Math.random() * 100, 250 + Math.random() * 100, null, type);
+            selectObject(node);
+        }
+
+        function addObstacle(presetKey) {
+            document.getElementById('addMenu').classList.remove('show');
+            const obs = world.addObstacle(presetKey, 420, 300);
+            selectObject(obs);
+        }
+
+        function deleteSelected() {
+            if (world.selectedObject) {
+                world.removeObject(world.selectedObject);
+                deselectObject();
+            }
+        }
+
+        function resetScenario() {
+            world.reset();
+            deselectObject();
+        }
+
+        function selectObject(obj) {
+            world.selectedObject = obj;
+            document.getElementById('deleteBtn').style.display = (obj && (obj.type === 'node' || obj.type === 'obstacle')) ? 'inline-flex' : 'none';
+            renderPropertiesPanel();
+        }
+
+        function deselectObject() {
+            world.selectedObject = null;
+            document.getElementById('deleteBtn').style.display = 'none';
+            document.getElementById('propPanel').classList.remove('show');
+        }
+
+        // Mouse Drag & Selection Logic
+        function getCanvasMousePos(e) {
+            const rect = canvasEl.getBoundingClientRect();
+            return {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+        }
+
+        function onMouseDown(e) {
+            const pos = getCanvasMousePos(e);
+
+            // 1. Check Node Click
+            for (let i = world.nodes.length - 1; i >= 0; i--) {
+                const node = world.nodes[i];
+                const dx = pos.x - node.position.x;
+                const dy = pos.y - node.position.y;
+                if (Math.sqrt(dx * dx + dy * dy) <= 22) {
+                    selectObject(node);
+                    isDragging = true;
+                    dragTarget = node;
+                    dragOffset = { x: dx, y: dy };
+                    return;
+                }
+            }
+
+            // 2. Check Obstacle Click
+            for (let i = world.obstacles.length - 1; i >= 0; i--) {
+                const obs = world.obstacles[i];
+                if (Math.abs(pos.x - obs.x) <= obs.width / 2 && Math.abs(pos.y - obs.y) <= obs.height / 2) {
+                    selectObject(obs);
+                    isDragging = true;
+                    dragTarget = obs;
+                    dragOffset = { x: pos.x - obs.x, y: pos.y - obs.y };
+                    return;
+                }
+            }
+
+            // 3. Check Link Click
+            for (const link of activeLinks) {
+                const p1 = link.nodeA.position;
+                const p2 = link.nodeB.position;
+                const midX = (p1.x + p2.x) / 2;
+                const midY = (p1.y + p2.y) / 2;
+                if (Math.abs(pos.x - midX) <= 60 && Math.abs(pos.y - midY) <= 15) {
+                    selectObject(link);
+                    return;
+                }
+            }
+
+            // Clicked background -> Deselect
+            deselectObject();
+        }
+
+        function onMouseMove(e) {
+            if (!isDragging || !dragTarget) return;
+            const pos = getCanvasMousePos(e);
+
+            if (dragTarget.type === 'node') {
+                dragTarget.position.x = Math.max(30, Math.min(canvasEl.width / (window.devicePixelRatio || 1) - 30, pos.x - dragOffset.x));
+                dragTarget.position.y = Math.max(30, Math.min(canvasEl.height / (window.devicePixelRatio || 1) - 30, pos.y - dragOffset.y));
+            } else if (dragTarget.type === 'obstacle') {
+                dragTarget.x = pos.x - dragOffset.x;
+                dragTarget.y = pos.y - dragOffset.y;
+            }
+
+            if (world.selectedObject) {
+                renderPropertiesPanel();
+            }
+        }
+
+        function onMouseUp() {
+            isDragging = false;
+            dragTarget = null;
+        }
+
+        // ==========================================
+        // 7. DYNAMIC PROPERTIES PANEL EDITOR
+        // ==========================================
+        function renderPropertiesPanel() {
+            const panel = document.getElementById('propPanel');
+            const title = document.getElementById('panelTitle');
+            const body = document.getElementById('panelBody');
+            const obj = world.selectedObject;
+
+            if (!obj) {
+                panel.classList.remove('show');
+                return;
+            }
+
+            panel.classList.add('show');
+
+            if (obj.type === 'node') {
+                title.innerText = obj.nodeType === 'triple' ? '🌐 Triple-Band HaLow Node' : '📡 Dual-Band Node';
+
+                let radiosHTML = '';
+                obj.radios.forEach((r, idx) => {
+                    const isHalow = r.frequencyMHz < 1000;
+                    const bwOptions = isHalow ? [1, 2, 4, 8] : (r.frequencyMHz < 3000 ? [5, 10, 20, 40] : [10, 20, 40, 80]);
+                    
+                    const bwSelectHTML = bwOptions.map(bw => `<option value="${bw}" ${r.bandwidthMHz === bw ? 'selected' : ''}>${bw} MHz</option>`).join('');
+
+                    radiosHTML += `
+                        <div style="border-top: 1px solid var(--panel-border); padding-top: 10px; margin-top: 8px;">
+                            <div style="font-weight: 600; color: var(--accent-blue); font-size: 13px; margin-bottom: 8px;">📻 Radio ${idx + 1}: ${r.name}</div>
+                            <div class="form-row">
+                                <div class="form-group">
+                                    <label>Freq (MHz)</label>
+                                    <input type="number" value="${r.frequencyMHz}" onchange="updateRadioProperty(${idx}, 'frequencyMHz', parseFloat(this.value))">
+                                </div>
+                                <div class="form-group">
+                                    <label>Bandwidth</label>
+                                    <select onchange="updateRadioProperty(${idx}, 'bandwidthMHz', parseFloat(this.value))">
+                                        ${bwSelectHTML}
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-row" style="margin-top: 8px;">
+                                <div class="form-group">
+                                    <label>TX Power (dBm)</label>
+                                    <input type="number" value="${r.txPowerDbm}" onchange="updateRadioProperty(${idx}, 'txPowerDbm', parseFloat(this.value))">
+                                </div>
+                                <div class="form-group">
+                                    <label>RX Sens (dBm)</label>
+                                    <input type="number" value="${r.rxSensitivityDbm}" onchange="updateRadioProperty(${idx}, 'rxSensitivityDbm', parseFloat(this.value))">
+                                </div>
+                            </div>
+                            <div class="form-row" style="margin-top: 8px;">
+                                <div class="form-group">
+                                    <label>Ant Gain (dBi)</label>
+                                    <input type="number" value="${r.antenna.gainDbi}" onchange="updateAntennaProperty(${idx}, 'gainDbi', parseFloat(this.value))">
+                                </div>
+                                <div class="form-group">
+                                    <label>Ant Pattern</label>
+                                    <select onchange="updateAntennaProperty(${idx}, 'type', this.value)">
+                                        <option value="omni" ${r.antenna.type === 'omni' ? 'selected' : ''}>Omni</option>
+                                        <option value="directional" ${r.antenna.type === 'directional' ? 'selected' : ''}>Directional</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                });
+
+                body.innerHTML = `
+                    <div class="form-group">
+                        <label>Node Name</label>
+                        <input type="text" value="${obj.name}" oninput="updateNodeProperty('name', this.value)">
+                    </div>
+                    ${radiosHTML}
+                `;
+            } else if (obj.type === 'obstacle') {
+                title.innerText = '🏢 Obstacle Properties';
+                body.innerHTML = `
+                    <div class="form-group">
+                        <label>Obstacle Name</label>
+                        <input type="text" value="${obj.name}" oninput="updateObstacleProperty('name', this.value)">
+                    </div>
+                    <div class="form-group">
+                        <label>Preset Type</label>
+                        <select onchange="changeObstaclePreset(this.value)">
+                            <option value="building" ${obj.presetKey === 'building' ? 'selected' : ''}>Building (20 dB)</option>
+                            <option value="trees" ${obj.presetKey === 'trees' ? 'selected' : ''}>Tree Stand (10 dB)</option>
+                            <option value="light_wall" ${obj.presetKey === 'light_wall' ? 'selected' : ''}>Light Wall (5 dB)</option>
+                            <option value="custom" ${obj.presetKey === 'custom' ? 'selected' : ''}>Custom</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>RF Attenuation (dB)</label>
+                        <input type="number" value="${obj.attenuationDb}" onchange="updateObstacleProperty('attenuationDb', parseFloat(this.value))">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label>Width (px)</label>
+                            <input type="number" value="${obj.width}" onchange="updateObstacleProperty('width', parseFloat(this.value))">
+                        </div>
+                        <div class="form-group">
+                            <label>Height (px)</label>
+                            <input type="number" value="${obj.height}" onchange="updateObstacleProperty('height', parseFloat(this.value))">
+                        </div>
+                    </div>
+                `;
+            } else if (obj.nodeA && obj.nodeB) {
+                // Link object selected
+                title.innerText = `🔗 Link: ${obj.nodeA.name} → ${obj.nodeB.name}`;
+
+                const renderRadioCalcBox = (titleText, rLink) => {
+                    if (!rLink) {
+                        return `
+                            <div style="font-weight: 600; color: var(--text-muted); font-size: 12px; margin-top: 8px;">📻 ${titleText}</div>
+                            <div class="calc-box"><div class="calc-row"><span>Status</span><span class="status-pill status-unusable">Incompatible Radios</span></div></div>
+                        `;
+                    }
+                    return `
+                        <div style="font-weight: 600; color: var(--accent-blue); font-size: 12px; margin-top: 8px;">📻 ${titleText}</div>
+                        <div class="calc-box">
+                            <div class="calc-row"><span>Status</span><span class="status-pill status-${rLink.status}">${rLink.status}</span></div>
+                            <div class="calc-row"><span>Freq / Bandwidth</span><span>${rLink.frequencyMHz} MHz @ ${rLink.bandwidthMHz} MHz</span></div>
+                            <div class="calc-row"><span>Estimated RX</span><span>${rLink.rxSignalDbm.toFixed(1)} dBm</span></div>
+                            <div class="calc-row"><span>Noise Floor (NF 5dB)</span><span>${rLink.bwInfo.noiseFloorDbm.toFixed(1)} dBm</span></div>
+                            <div class="calc-row"><span>SNR</span><span>${rLink.bwInfo.snrDb.toFixed(1)} dB</span></div>
+                            <div class="calc-row"><span>Pessimistic Bandwidth</span><span style="color: #4ade80;">${rLink.bwInfo.throughputMbps.toFixed(1)} Mbps</span></div>
+                        </div>
+                    `;
+                };
+
+                body.innerHTML = `
+                    <div class="form-group">
+                        <label>Distance (km)</label>
+                        <input type="number" step="0.1" value="${obj.distanceKm.toFixed(2)}" onchange="updateLinkDistance(parseFloat(this.value))">
+                        <span style="font-size: 11px; color: var(--text-muted);">Adjusting distance updates canvas layout.</span>
+                    </div>
+                    ${renderRadioCalcBox("900 MHz HaLow Link (FGH100M-H)", obj.radioHalow)}
+                    ${renderRadioCalcBox("2.4 GHz MANET Link", obj.radio2g)}
+                    ${renderRadioCalcBox("5.8 GHz MANET Link", obj.radio5g)}
+                `;
+            }
+        }
+
+        // UI Event Handlers for Properties Panel
+        function updateNodeProperty(prop, value) {
+            if (world.selectedObject && world.selectedObject.type === 'node') {
+                world.selectedObject[prop] = value;
+            }
+        }
+
+        function updateRadioProperty(radioIdx, prop, value) {
+            if (world.selectedObject && world.selectedObject.type === 'node') {
+                if (world.selectedObject.radios[radioIdx]) {
+                    world.selectedObject.radios[radioIdx][prop] = value;
+                    renderPropertiesPanel();
+                }
+            }
+        }
+
+        function updateAntennaProperty(radioIdx, prop, value) {
+            if (world.selectedObject && world.selectedObject.type === 'node') {
+                if (world.selectedObject.radios[radioIdx]) {
+                    world.selectedObject.radios[radioIdx].antenna[prop] = value;
+                    renderPropertiesPanel();
+                }
+            }
+        }
+
+        function updateObstacleProperty(prop, value) {
+            if (world.selectedObject && world.selectedObject.type === 'obstacle') {
+                world.selectedObject[prop] = value;
+            }
+        }
+
+        function changeObstaclePreset(presetKey) {
+            if (world.selectedObject && world.selectedObject.type === 'obstacle') {
+                const preset = CONFIG.OBSTACLE_PRESETS[presetKey];
+                if (preset) {
+                    world.selectedObject.presetKey = presetKey;
+                    world.selectedObject.name = preset.name;
+                    world.selectedObject.attenuationDb = preset.attenuationDb;
+                    world.selectedObject.width = preset.width;
+                    world.selectedObject.height = preset.height;
+                    world.selectedObject.color = preset.color;
+                    world.selectedObject.stroke = preset.stroke;
+                    renderPropertiesPanel();
+                }
+            }
+        }
+
+        function updateLinkDistance(newKm) {
+            const link = world.selectedObject;
+            if (link && link.nodeA && link.nodeB) {
+                const targetPx = newKm * CONFIG.PX_PER_KM;
+                const p1 = link.nodeA.position;
+                const p2 = link.nodeB.position;
+
+                const dx = p2.x - p1.x;
+                const dy = p2.y - p1.y;
+                const currentPx = Math.sqrt(dx * dx + dy * dy);
+                if (currentPx === 0) return;
+
+                const ratio = targetPx / currentPx;
+                p2.x = p1.x + dx * ratio;
+                p2.y = p1.y + dy * ratio;
+
+                renderPropertiesPanel();
+            }
+        }
+
+        // ==========================================
+        // 8. MAIN SIMULATION & ANIMATION LOOP
+        // ==========================================
+        function gameLoop() {
+            // 1. Calculate RF Links
+            activeLinks = Topology.computeAllLinks(world.nodes, world.obstacles);
+
+            // 2. Compute Active Shortest Route (between First and Last Node)
+            let routeNodeIds = [];
+            if (world.nodes.length >= 2) {
+                const startNode = world.nodes[0];
+                const endNode = world.nodes[world.nodes.length - 1];
+                routeNodeIds = Topology.shortestPath(world.nodes, activeLinks, startNode, endNode);
+            }
+
+            // 3. Render Canvas
+            renderer.render(world, activeLinks, routeNodeIds);
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Initialize on DOM load
+        window.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=uglymesh
+PKG_VERSION:=0.1.0
+PKG_RELEASE:=1
+
+PKG_MAINTAINER:=UglyMesh Core Team <dev@uglymesh.local>
+PKG_LICENSE:=MIT
+
+include $(INCLUDE_DIR)/package.mk
+
+define Package/uglymesh
+  SECTION:=net
+  CATEGORY:=Network
+  TITLE:=UglyMesh V0 - Self-Configuring OpenWrt MANET
+  DEPENDS:=+babeld +kmod-batman-adv +batctl +wpad-mesh-mbedtls +ucode +jsonfilter +ip-full +dnsmasq
+  PKGARCH:=all
+endef
+
+define Package/uglymesh/description
+  UglyMesh V0 turns a stock OpenWrt router into a self-configuring dual-radio
+  L3 MANET node with minimal operator input. Uses 802.11s, batman-adv, Babel routing
+  over IPv6 link-local addresses, deterministic IPv4 LAN derivation, and automatic
+  federated DNS namespace discovery (BabelDNS).
+endef
+
+define Build/Compile
+	# No compilation needed for scripts/config files
+enddefine
+
+define Package/uglymesh/install
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) ./files/usr/sbin/uglymesh $(1)/usr/sbin/uglymesh
+
+	$(INSTALL_DIR) $(1)/usr/libexec/uglymesh
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/common.sh $(1)/usr/libexec/uglymesh/common.sh
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/ip4_derive.uc $(1)/usr/libexec/uglymesh/ip4_derive.uc
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/radio_config.sh $(1)/usr/libexec/uglymesh/radio_config.sh
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/uci_reconcile.sh $(1)/usr/libexec/uglymesh/uci_reconcile.sh
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/babeldns_daemon.uc $(1)/usr/libexec/uglymesh/babeldns_daemon.uc
+
+	$(INSTALL_DIR) $(1)/etc/config
+	$(INSTALL_CONF) ./files/etc/config/uglymesh $(1)/etc/config/uglymesh
+
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) ./files/etc/init.d/babeldns $(1)/etc/init.d/babeldns
+enddefine
+
+$(eval $(call BuildPackage,uglymesh))

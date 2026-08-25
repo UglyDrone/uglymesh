@@ -1,0 +1,478 @@
+#!/bin/sh
+# UglyMesh V0 - Main CLI Executable
+
+. /usr/libexec/uglymesh/common.sh
+
+show_usage() {
+    cat <<EOF
+UglyMesh V0 - Self-Configuring OpenWrt MANET
+
+Usage:
+  uglymesh join --domain <domain> --mesh-id <id> --mesh-key <key> \\
+                --2g-channel <chan> --5g-channel <chan> [--id <node-id>]
+  uglymesh leave
+  uglymesh status
+  uglymesh --help
+
+Commands:
+  join      Configure and join the L3 MANET mesh network
+  leave     Disconnect from radio MANET while retaining local LAN identity
+  status    Show comprehensive UglyMesh node, radio, Babel, and DNS status
+
+Options for join:
+  --domain <domain>       Base MANET domain (e.g. manet)
+  --mesh-id <id>         802.11s network name (e.g. uglymesh)
+  --mesh-key <key>       Secure mesh key / passphrase
+  --2g-channel <chan>    2.4 GHz Wi-Fi channel
+  --5g-channel <chan>    5 GHz Wi-Fi channel
+  --id, --node_id <id>   Optional node ID (updates OpenWrt system hostname)
+EOF
+}
+
+cmd_join() {
+    local DOMAIN=""
+    local MESH_ID=""
+    local MESH_KEY=""
+    local CHAN_2G=""
+    local CHAN_5G=""
+    local NODE_ID=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --domain) DOMAIN="$2"; shift 2 ;;
+            --mesh-id) MESH_ID="$2"; shift 2 ;;
+            --mesh-key) MESH_KEY="$2"; shift 2 ;;
+            --2g-channel) CHAN_2G="$2"; shift 2 ;;
+            --5g-channel) CHAN_5G="$2"; shift 2 ;;
+            --id|--node-id|--node_id) NODE_ID="$2"; shift 2 ;;
+            *) echo "Error: Unknown option $1"; show_usage; exit 1 ;;
+        esac
+    done
+
+    # Fallback to system hostname if --id not specified
+    if [ -z "$NODE_ID" ]; then
+        NODE_ID=$(get_system_hostname)
+    fi
+
+    # Validate inputs
+    if [ -z "$DOMAIN" ] || [ -z "$MESH_ID" ] || [ -z "$MESH_KEY" ] || [ -z "$CHAN_2G" ] || [ -z "$CHAN_5G" ]; then
+        echo "Error: Missing mandatory arguments for join."
+        echo "Required: --domain, --mesh-id, --mesh-key, --2g-channel, --5g-channel"
+        exit 1
+    fi
+
+    if ! validate_domain "$DOMAIN"; then
+        echo "Error: Invalid base domain syntax '$DOMAIN'."
+        exit 1
+    fi
+
+    if ! validate_node_id "$NODE_ID"; then
+        echo "Error: Invalid node ID syntax '$NODE_ID'."
+        exit 1
+    fi
+
+    if ! validate_channel "$CHAN_2G" || ! validate_channel "$CHAN_5G"; then
+        echo "Error: Wi-Fi channels must be valid positive integers."
+        exit 1
+    fi
+
+    # Fetch/Validate OpenWrt ULA
+    local ULA
+    ULA=$(get_ula_prefix)
+    if [ -z "$ULA" ]; then
+        echo "Error: OpenWrt ULA prefix (network.globals.ula_prefix) is missing."
+        exit 1
+    fi
+
+    # Perform IPv4 LAN derivation & collision check
+    log_info "Deriving deterministic IPv4 LAN /26 from ULA ${ULA}"
+    local DERIVE_OUT
+    DERIVE_OUT=$(/usr/libexec/uglymesh/ip4_derive.uc "$ULA")
+    local DERIVE_RET=$?
+    if [ $DERIVE_RET -ne 0 ] || [ -z "$DERIVE_OUT" ]; then
+        echo "$DERIVE_OUT"
+        log_err "IPv4 LAN derivation failed."
+        exit 2
+    fi
+
+    local IPV4_LAN
+    IPV4_LAN=$(echo "$DERIVE_OUT" | awk '{print $1}')
+    local ROUTER_IP
+    ROUTER_IP=$(echo "$DERIVE_OUT" | awk '{print $2}')
+
+    log_info "IPv4 LAN derived successfully: ${IPV4_LAN} (Router IP: ${ROUTER_IP})"
+
+    # Write persistent UglyMesh UCI intent
+    uci set uglymesh.main.joined='1'
+    uci set uglymesh.main.base_domain="$DOMAIN"
+    uci set uglymesh.main.node_id="$NODE_ID"
+    uci set uglymesh.main.mesh_id="$MESH_ID"
+    uci set uglymesh.main.mesh_key="$MESH_KEY"
+    uci set uglymesh.main.ula_prefix="$ULA"
+    uci set uglymesh.main.ipv4_lan="$IPV4_LAN"
+
+    uci set uglymesh.radio24.band='2g'
+    uci set uglymesh.radio24.mesh_id="$MESH_ID"
+    uci set uglymesh.radio24.channel="$CHAN_2G"
+
+    uci set uglymesh.radio5.band='5g'
+    uci set uglymesh.radio5.mesh_id="$MESH_ID"
+    uci set uglymesh.radio5.channel="$CHAN_5G"
+
+    uci commit uglymesh
+
+    # Apply UCI changes to OpenWrt subsystems
+    /usr/libexec/uglymesh/uci_reconcile.sh apply
+    if [ $? -ne 0 ]; then
+        echo "Error: UCI reconciliation failed."
+        exit 1
+    fi
+
+    # Restart affected services
+    log_info "Restarting OpenWrt networking and Babel services"
+    /etc/init.d/network reload 2>/dev/null || /etc/init.d/network restart 2>/dev/null
+    /etc/init.d/dnsmasq restart 2>/dev/null
+    /etc/init.d/babeld restart 2>/dev/null
+    /etc/init.d/firewall restart 2>/dev/null
+
+    /etc/init.d/babeldns enable 2>/dev/null
+    /etc/init.d/babeldns restart 2>/dev/null
+
+    log_info "Node ${NODE_ID}.${DOMAIN} successfully joined UglyMesh MANET."
+    echo "Successfully joined UglyMesh MANET."
+    echo "  Node ID:     ${NODE_ID}"
+    echo "  Domain:      ${NODE_ID}.${DOMAIN}"
+    echo "  IPv6 ULA:    ${ULA}"
+    echo "  IPv4 LAN:    ${IPV4_LAN} (Router: ${ROUTER_IP})"
+    exit 0
+}
+
+cmd_leave() {
+    log_info "Disconnecting device from UglyMesh radio MANET"
+    
+    /etc/init.d/babeldns stop 2>/dev/null
+    /etc/init.d/babeldns disable 2>/dev/null
+
+    /usr/libexec/uglymesh/uci_reconcile.sh leave
+
+    wifi reload 2>/dev/null || /etc/init.d/network restart 2>/dev/null
+
+    log_info "Node disconnected from MANET. Local LAN addressing retained."
+    echo "Successfully left UglyMesh radio MANET."
+    exit 0
+}
+
+cmd_status() {
+    local JOINED
+    JOINED=$(uci -q get uglymesh.main.joined)
+    local NODE_ID
+    NODE_ID=$(uci -q get uglymesh.main.node_id)
+    local BASE_DOM
+    BASE_DOM=$(uci -q get uglymesh.main.base_domain)
+    local ULA
+    ULA=$(get_ula_prefix)
+    local IPV4_LAN
+    IPV4_LAN=$(uci -q get uglymesh.main.ipv4_lan)
+
+    if [ "$JOINED" = "1" ]; then
+        JOINED_STR="yes (configured successfully)"
+    else
+        JOINED_STR="no"
+    fi
+
+    local FULL_DOMAIN="${NODE_ID}.${BASE_DOM}"
+    if [ -z "$NODE_ID" ]; then
+        FULL_DOMAIN="(none)"
+    fi
+
+    # IPv6 LAN prefix calculation
+    local IPV6_LAN=""
+    if [ -n "$ULA" ]; then
+        IPV6_LAN=$(echo "$ULA" | sed 's/::\/48/:60::\/64/')
+    fi
+
+    echo "UglyMesh"
+    echo "  joined:                ${JOINED_STR}"
+    echo "  node ID:               ${NODE_ID:-(not configured)}"
+    echo "  domain / auth zone:    ${FULL_DOMAIN}"
+    echo "  ULA /48:               ${ULA:-(none)}"
+    echo "  IPv6 LAN prefix:       ${IPV6_LAN:-(none)}"
+    echo "  IPv4 LAN /26:          ${IPV4_LAN:-(none)}"
+    echo ""
+
+    # Radios status
+    echo "Radios"
+    RADIOS=$(/usr/libexec/uglymesh/radio_config.sh detect)
+    RADIO_2G=$(echo "$RADIOS" | cut -d':' -f1)
+    RADIO_5G=$(echo "$RADIOS" | cut -d':' -f2)
+
+    CHAN_5G=$(uci -q get uglymesh.radio5.channel)
+    CHAN_2G=$(uci -q get uglymesh.radio24.channel)
+
+    # Helper to resolve live mesh interface name for a radio device
+    get_mesh_dev() {
+        local radio="$1"
+        local dev=""
+
+        if command -v ubus >/dev/null; then
+            dev=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "$['${radio}']['interfaces'][*]['ifname']" 2>/dev/null | head -n1)
+        fi
+
+        if [ -z "$dev" ]; then
+            local sec=$(uci -q show wireless | grep "\.device='${radio}'" | grep "\.mode='mesh'" | head -n1 | cut -d'.' -f2)
+            if [ -n "$sec" ]; then
+                dev=$(uci -q get wireless."${sec}".ifname)
+            fi
+        fi
+
+        if [ -z "$dev" ]; then
+            local phy=$(echo "$radio" | sed 's/radio/phy/')
+            dev="${phy}-mesh0"
+        fi
+
+        echo "$dev"
+    }
+
+    # Helper to count active mesh peers via iw
+    get_mesh_peers() {
+        local dev="$1"
+        if [ -z "$dev" ]; then
+            echo "0"
+            return
+        fi
+
+        local count
+        count=$(iw dev "$dev" mpath dump 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9a-fA-F]{2}:/ { c++ } END { print c+0 }')
+        if [ -z "$count" ] || [ "$count" -eq 0 ]; then
+            count=$(iw dev "$dev" station dump 2>/dev/null | grep -c 'Station' || echo "0")
+        fi
+        echo "${count:-0}"
+    }
+
+    # Helper to retrieve detailed batman-adv neighbors for a batman interface (MAC, speed, last seen)
+    get_batman_neighbors() {
+        local batdev="$1"
+        
+        if ! command -v batctl >/dev/null; then
+            echo "    batman neighbors:    (batctl not available)"
+            return
+        fi
+
+        local out
+        out=$(batctl meshif "$batdev" n 2>/dev/null | awk '
+            $1 ~ /^[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:/ {
+                mac = $1;
+                last = $2;
+                speed = "";
+                for (i=3; i<=NF; i++) {
+                    val = $i;
+                    gsub(/[\(\)\[\]]/, "", val);
+                    if (val ~ /^[0-9]+(\.[0-9]+)?$/) {
+                        speed = val;
+                    }
+                }
+                if (speed != "") {
+                    print "      - " mac " (speed: " speed " Mbit/s, last seen: " last ")";
+                } else {
+                    print "      - " mac " (last seen: " last ")";
+                }
+                count++;
+            }
+            END {
+                if (count == 0) print "      (none)";
+            }
+        ')
+
+        echo "    batman neighbors:"
+        if [ -n "$out" ]; then
+            echo "$out"
+        else
+            echo "      (none)"
+        fi
+    }
+
+    DEV_5G=$(get_mesh_dev "$RADIO_5G")
+    PEERS_5G=$(get_mesh_peers "$DEV_5G")
+
+    DEV_2G=$(get_mesh_dev "$RADIO_2G")
+    PEERS_2G=$(get_mesh_peers "$DEV_2G")
+
+    echo "  5 GHz interface (${RADIO_5G}, ${DEV_5G}):"
+    echo "    channel:             ${CHAN_5G:-(unknown)}"
+    echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
+    echo "    peer count:          ${PEERS_5G}"
+    get_batman_neighbors "batmesh"
+    echo "  2.4 GHz interface (${RADIO_2G}, ${DEV_2G}):"
+    echo "    channel:             ${CHAN_2G:-(unknown)}"
+    echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
+    echo "    peer count:          ${PEERS_2G}"
+    get_batman_neighbors "batmesh2"
+    echo ""
+
+    # Babel status
+    echo "Babel"
+    BABEL_RUNNING="no"
+    if pgrep babeld >/dev/null 2>&1; then
+        BABEL_RUNNING="yes"
+    fi
+    echo "  daemon running:        ${BABEL_RUNNING}"
+    
+    # Query ubus babeld if running
+    if [ "$BABEL_RUNNING" = "yes" ] && command -v ubus >/dev/null; then
+        ROUTER_ID=""
+        NEIGHBOURS="0"
+        LOCAL_ROUTES="0"
+        RECEIVED_ROUTES="0"
+        INSTALLED_ROUTES="0"
+
+        if command -v ucode >/dev/null; then
+            eval $(ucode -e '
+                let conn = require("ubus").connect();
+                if (!conn) exit(0);
+                let info = conn.call("babeld", "get_info");
+                let neigh = conn.call("babeld", "get_neighbours");
+                let routes = conn.call("babeld", "get_routes");
+                conn.disconnect();
+
+                let rid = info ? (info["my-id"] || info["router-id"] || info.id || info.my_id || "") : "";
+                
+                let n_list = [];
+                if (neigh) {
+                    if (neigh.IPv4) { for (let n in neigh.IPv4) push(n_list, n); }
+                    if (neigh.IPv6) { for (let n in neigh.IPv6) push(n_list, n); }
+                    if (neigh.neighbours) { for (let n in neigh.neighbours) push(n_list, n); }
+                    if (neigh.neighbors) { for (let n in neigh.neighbors) push(n_list, n); }
+                    if (type(neigh) == "array") { for (let n in neigh) push(n_list, n); }
+                }
+                let n_count = length(n_list);
+
+                let r_list = [];
+                if (routes) {
+                    if (routes.IPv4) { for (let r in routes.IPv4) push(r_list, r); }
+                    if (routes.IPv6) { for (let r in routes.IPv6) push(r_list, r); }
+                    if (routes.routes) { for (let r in routes.routes) push(r_list, r); }
+                    if (type(routes) == "array") { for (let r in routes) push(r_list, r); }
+                }
+
+                let local_c = 0;
+                let rx_c = 0;
+                let inst_c = 0;
+                for (let r in r_list) {
+                    if (r.installed_locally || !r.via || r.refmetric == 0) local_c++;
+                    else rx_c++;
+                    if (r.installed) inst_c++;
+                }
+
+                print(sprintf("ROUTER_ID=\"%s\"\nNEIGHBOURS=\"%d\"\nLOCAL_ROUTES=\"%d\"\nReceived_ROUTES=\"%d\"\nINSTALLED_ROUTES=\"%d\"\n", rid, n_count, local_c, rx_c, inst_c));
+            ' | sed 's/Received_ROUTES/RECEIVED_ROUTES/' 2>/dev/null)
+        fi
+
+        # Fallback to jsonfilter if ucode didn't set ROUTER_ID
+        if [ -z "$ROUTER_ID" ]; then
+            INFO_RAW=$(ubus call babeld get_info 2>/dev/null)
+            ROUTER_ID=$(echo "$INFO_RAW" | jsonfilter -e '$["my-id"]' -e '$["router-id"]' -e '$.id' -e '$.my_id' 2>/dev/null)
+            
+            NEIGH_RAW=$(ubus call babeld get_neighbours 2>/dev/null)
+            NEIGHBOURS=$(echo "$NEIGH_RAW" | jsonfilter -e '$["IPv4"][*]' -e '$["IPv6"][*]' -e '$["neighbours"][*]' 2>/dev/null | grep -c 'address' || echo "0")
+            
+            ROUTES_RAW=$(ubus call babeld get_routes 2>/dev/null)
+            INSTALLED_ROUTES=$(echo "$ROUTES_RAW" | jsonfilter -e '$["IPv4"][*]' -e '$["IPv6"][*]' -e '$["routes"][*]' 2>/dev/null | grep -c '"installed": true' || echo "0")
+        fi
+
+        echo "  router ID:             ${ROUTER_ID:-(unknown)}"
+        echo "  neighbours count:      ${NEIGHBOURS:-0}"
+        echo "  local / advertised:    ${LOCAL_ROUTES:-0} routes"
+        echo "  received routes:       ${RECEIVED_ROUTES:-0} routes"
+        echo "  selected / installed:  ${INSTALLED_ROUTES:-0} routes"
+    else
+        echo "  router ID:             (unavailable)"
+        echo "  neighbours count:      0"
+        echo "  local / advertised:    0 routes"
+        echo "  received routes:       0 routes"
+        echo "  selected / installed:  0 routes"
+    fi
+    echo ""
+
+    # DNS status
+    echo "DNS"
+    AUTH_IP=""
+    if [ -n "$IPV6_LAN" ]; then
+        AUTH_IP=$(echo "$IPV6_LAN" | sed 's/\/64//')1
+    fi
+    echo "  local DNS authority:   ${AUTH_IP:-(none)}"
+    
+    BABELDNS_RUNNING="no"
+    if pgrep -f babeldns_daemon.uc >/dev/null 2>&1; then
+        BABELDNS_RUNNING="yes"
+    fi
+    echo "  babeldns running:      ${BABELDNS_RUNNING}"
+
+    echo "  discovered remote zones:"
+    if [ -f /tmp/uglymesh/babeldns.conf ] && grep -q '^server=' /tmp/uglymesh/babeldns.conf 2>/dev/null; then
+        grep '^server=' /tmp/uglymesh/babeldns.conf | while read -r line; do
+            z=$(echo "$line" | cut -d'/' -f2)
+            s=$(echo "$line" | cut -d'/' -f3)
+            echo "    - zone: ${z} -> DNS: ${s}"
+        done
+    else
+        echo "    (none)"
+    fi
+    echo ""
+
+    # LAN Clients status
+    echo "LAN clients"
+    echo "  IPv4 DHCP leases:"
+    if [ -f /tmp/dhcp.leases ] && [ -s /tmp/dhcp.leases ]; then
+        cat /tmp/dhcp.leases | awk '{print "    - " $3 " (" $2 ", " $4 ")"}'
+    else
+        echo "    (none)"
+    fi
+
+    echo "  IPv6 DHCPv6 leases:"
+    if [ -f /tmp/odhcpd.leases ] && [ -s /tmp/odhcpd.leases ]; then
+        cat /tmp/odhcpd.leases | grep -v '^#' | awk '{print "    - " $1 " (" $2 ")"}'
+    else
+        echo "    (none)"
+    fi
+
+    echo "  observed IPv6 NDP neighbours:"
+    if command -v ip >/dev/null; then
+        NDP_NEIGH=$(ip -6 neigh show dev br-lan 2>/dev/null | grep -v 'FAILED' | awk '{print "    - " $1 " (" $5 ")"}')
+        if [ -n "$NDP_NEIGH" ]; then
+            echo "$NDP_NEIGH"
+        else
+            echo "    (none)"
+        fi
+    else
+        echo "    (none)"
+    fi
+
+    exit 0
+}
+
+# Main CLI Entrypoint
+case "$1" in
+    join)
+        shift
+        cmd_join "$@"
+        ;;
+    leave)
+        cmd_leave
+        ;;
+    status)
+        cmd_status
+        ;;
+    --help|help)
+        show_usage
+        exit 0
+        ;;
+    "")
+        show_usage
+        exit 0
+        ;;
+    *)
+        echo "Error: Unknown command '$1'."
+        show_usage
+        exit 1
+        ;;
+esac

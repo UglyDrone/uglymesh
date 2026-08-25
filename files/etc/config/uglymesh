@@ -1,0 +1,18 @@
+config core 'main'
+	option joined '0'
+	option base_domain 'manet'
+	option node_id ''
+	option mesh_id 'uglymesh'
+	option mesh_key ''
+	option ula_prefix ''
+	option ipv4_lan ''
+
+config radio 'radio24'
+	option band '2g'
+	option mesh_id 'uglymesh'
+	option channel '6'
+
+config radio 'radio5'
+	option band '5g'
+	option mesh_id 'uglymesh'
+	option channel '149'
