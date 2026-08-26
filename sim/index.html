@@ -387,6 +387,11 @@
                     <div class="dropdown-item" onclick="addObstacle('light_wall')">🧱 Light Wall (5 dB)</div>
                 </div>
             </div>
+            <div class="zoom-controls" style="display: flex; align-items: center; gap: 4px; background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 2px 6px;">
+                <button class="btn" style="padding: 2px 8px; border: none; background: transparent;" onclick="zoomOut()" title="Zoom Out (-)">🔍-</button>
+                <span id="zoomLabel" style="font-size: 11px; font-family: monospace; color: var(--text-muted); width: 42px; text-align: center;">100%</span>
+                <button class="btn" style="padding: 2px 8px; border: none; background: transparent;" onclick="zoomIn()" title="Zoom In (+)">🔍+</button>
+            </div>
             <button class="btn btn-danger" id="deleteBtn" onclick="deleteSelected()" style="display: none;">🗑 Delete</button>
             <button class="btn" onclick="resetScenario()">🔄 Reset</button>
         </div>
@@ -420,8 +425,8 @@
 
         <!-- Scale Indicator -->
         <div class="scale-indicator">
-            <div class="scale-bar" style="width: 50px;"></div>
-            <span>50 px = 1.0 km</span>
+            <div class="scale-bar" id="scaleBar" style="width: 50px;"></div>
+            <span id="scaleText">50 px = 1.0 km</span>
         </div>
     </div>
 
@@ -585,11 +590,29 @@
                 this.selectedObject = null;
                 this.nodeCounter = 0;
 
-                // Initial Scenario: 3 Nodes (A, B, C) with a Building blocking A and C
-                const nA = this.addNode(180, 300, "Node A");
-                const nB = this.addNode(420, 180, "Node B");
-                const nC = this.addNode(660, 300, "Node C");
-                this.addObstacle('building', 420, 300);
+                // Responsive positioning based on viewport size
+                const rect = canvasEl ? canvasEl.getBoundingClientRect() : { width: 800, height: 600 };
+                const w = rect.width || 800;
+                const h = rect.height || 600;
+
+                // On small screens (< 550px width), adjust zoom scale to lower ratio so assets fit comfortably
+                if (w < 550) {
+                    cameraZoom = Math.max(0.6, (w - 40) / 500);
+                } else {
+                    cameraZoom = 1.0;
+                }
+                updateZoomUI();
+
+                // Compute layout coordinates centered in available canvas
+                const centerX = w / 2;
+                const centerY = h / 2;
+                const spacingX = Math.min(220, (w - 80) / 2);
+                const offsetY = Math.min(100, h * 0.18);
+
+                const nA = this.addNode(Math.max(60, centerX - spacingX), centerY + offsetY * 0.5, "Node A");
+                const nB = this.addNode(centerX, Math.max(60, centerY - offsetY), "Node B");
+                const nC = this.addNode(Math.min(w - 60, centerX + spacingX), centerY + offsetY * 0.5, "Node C");
+                this.addObstacle('building', centerX, centerY + offsetY * 0.5);
             }
         }
 
@@ -955,6 +978,12 @@
 
                 ctx.clearRect(0, 0, width, height);
 
+                ctx.save();
+                // Apply camera zoom transform centered on canvas
+                ctx.translate(width / 2, height / 2);
+                ctx.scale(cameraZoom, cameraZoom);
+                ctx.translate(-width / 2, -height / 2);
+
                 // 1. Draw Grid Background
                 this.drawGrid(width, height);
 
@@ -969,6 +998,8 @@
 
                 // 5. Draw Antennas & Node Icons
                 world.nodes.forEach(node => this.drawNode(node));
+
+                ctx.restore();
             }
 
             drawGrid(width, height) {
@@ -1205,13 +1236,44 @@
         const canvasEl = document.getElementById('simCanvas');
         const renderer = new Renderer(canvasEl);
 
+        let cameraZoom = 1.0;
         let isDragging = false;
         let dragTarget = null;
         let dragOffset = { x: 0, y: 0 };
         let activeLinks = [];
+        let pinchStartDist = 0;
+        let pinchStartZoom = 1.0;
+
+        function setZoom(newZoom) {
+            cameraZoom = Math.min(2.5, Math.max(0.3, newZoom));
+            updateZoomUI();
+        }
+
+        function zoomIn() {
+            setZoom(cameraZoom + 0.15);
+        }
+
+        function zoomOut() {
+            setZoom(cameraZoom - 0.15);
+        }
+
+        function updateZoomUI() {
+            const label = document.getElementById('zoomLabel');
+            if (label) label.innerText = `${Math.round(cameraZoom * 100)}%`;
+
+            const scaleBar = document.getElementById('scaleBar');
+            const scaleText = document.getElementById('scaleText');
+            if (scaleBar && scaleText) {
+                const scaledPx = 50 * cameraZoom;
+                scaleBar.style.width = `${Math.round(scaledPx)}px`;
+                scaleText.innerText = `50 px (${Math.round(scaledPx)} px on screen) = 1.0 km`;
+            }
+        }
 
         function init() {
-            window.addEventListener('resize', () => renderer.resize());
+            window.addEventListener('resize', () => {
+                renderer.resize();
+            });
             renderer.resize();
 
             world.reset();
@@ -1224,7 +1286,14 @@
             canvasEl.addEventListener('mousemove', onMouseMove);
             window.addEventListener('mouseup', onMouseUp);
 
-            // Touch events for mobile support
+            // Wheel zoom support
+            canvasEl.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.1 : -0.1;
+                setZoom(cameraZoom + delta);
+            }, { passive: false });
+
+            // Touch events for mobile support & pinch zoom
             canvasEl.addEventListener('touchstart', onTouchStart, { passive: false });
             canvasEl.addEventListener('touchmove', onTouchMove, { passive: false });
             window.addEventListener('touchend', onTouchEnd);
@@ -1281,15 +1350,31 @@
             document.getElementById('propPanel').classList.remove('show');
         }
 
-        // Mouse & Touch Drag & Selection Logic
+        // Mouse & Touch Drag & Selection Logic (Inverse Camera Zoom Mapping)
         function getCanvasMousePos(e) {
             const rect = canvasEl.getBoundingClientRect();
             const clientX = e.touches ? e.touches[0].clientX : e.clientX;
             const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            
+            const rawX = clientX - rect.left;
+            const rawY = clientY - rect.top;
+
+            // Invert the centered camera zoom transform:
+            // worldPos = (rawPos - center) / cameraZoom + center
+            const centerX = rect.width / 2;
+            const centerY = rect.height / 2;
+
             return {
-                x: clientX - rect.left,
-                y: clientY - rect.top
+                x: (rawX - centerX) / cameraZoom + centerX,
+                y: (rawY - centerY) / cameraZoom + centerY
             };
+        }
+
+        function getTouchDistance(e) {
+            if (e.touches.length < 2) return 0;
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            return Math.sqrt(dx * dx + dy * dy);
         }
 
         function handleStart(pos) {
@@ -1298,7 +1383,7 @@
                 const node = world.nodes[i];
                 const dx = pos.x - node.position.x;
                 const dy = pos.y - node.position.y;
-                if (Math.sqrt(dx * dx + dy * dy) <= 30) {
+                if (Math.sqrt(dx * dx + dy * dy) <= 30 / Math.max(0.7, cameraZoom)) {
                     selectObject(node);
                     isDragging = true;
                     dragTarget = node;
@@ -1342,6 +1427,15 @@
         }
 
         function onTouchStart(e) {
+            if (e.touches.length === 2) {
+                // Pinch-to-zoom start
+                pinchStartDist = getTouchDistance(e);
+                pinchStartZoom = cameraZoom;
+                isDragging = false;
+                dragTarget = null;
+                e.preventDefault();
+                return;
+            }
             if (e.touches.length > 1) return;
             const pos = getCanvasMousePos(e);
             if (handleStart(pos)) {
@@ -1356,8 +1450,8 @@
             document.getElementById('propPanel').classList.remove('show');
 
             if (dragTarget.type === 'node') {
-                dragTarget.position.x = Math.max(30, Math.min(canvasEl.width / (window.devicePixelRatio || 1) - 30, pos.x - dragOffset.x));
-                dragTarget.position.y = Math.max(30, Math.min(canvasEl.height / (window.devicePixelRatio || 1) - 30, pos.y - dragOffset.y));
+                dragTarget.position.x = pos.x - dragOffset.x;
+                dragTarget.position.y = pos.y - dragOffset.y;
             } else if (dragTarget.type === 'obstacle') {
                 dragTarget.x = pos.x - dragOffset.x;
                 dragTarget.y = pos.y - dragOffset.y;
@@ -1369,6 +1463,16 @@
         }
 
         function onTouchMove(e) {
+            if (e.touches.length === 2 && pinchStartDist > 0) {
+                // Pinch-to-zoom move
+                const currentDist = getTouchDistance(e);
+                if (currentDist > 0) {
+                    const scaleRatio = currentDist / pinchStartDist;
+                    setZoom(pinchStartZoom * scaleRatio);
+                }
+                e.preventDefault();
+                return;
+            }
             if (!isDragging || !dragTarget) return;
             e.preventDefault();
             handleMove(getCanvasMousePos(e));
