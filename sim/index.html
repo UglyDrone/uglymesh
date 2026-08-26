@@ -585,9 +585,11 @@
                 this.selectedObject = null;
                 this.nodeCounter = 0;
 
-                // Initial Scenario: Node A and Node B connected
-                const nA = this.addNode(220, 300, "Node A");
-                const nB = this.addNode(620, 300, "Node B");
+                // Initial Scenario: 3 Nodes (A, B, C) with a Building blocking A and C
+                const nA = this.addNode(180, 300, "Node A");
+                const nB = this.addNode(420, 180, "Node B");
+                const nC = this.addNode(660, 300, "Node C");
+                this.addObstacle('building', 420, 300);
             }
         }
 
@@ -1222,6 +1224,12 @@
             canvasEl.addEventListener('mousemove', onMouseMove);
             window.addEventListener('mouseup', onMouseUp);
 
+            // Touch events for mobile support
+            canvasEl.addEventListener('touchstart', onTouchStart, { passive: false });
+            canvasEl.addEventListener('touchmove', onTouchMove, { passive: false });
+            window.addEventListener('touchend', onTouchEnd);
+            window.addEventListener('touchcancel', onTouchEnd);
+
             // Close dropdown when clicking outside
             window.addEventListener('click', (e) => {
                 const addMenu = document.getElementById('addMenu');
@@ -1273,41 +1281,41 @@
             document.getElementById('propPanel').classList.remove('show');
         }
 
-        // Mouse Drag & Selection Logic
+        // Mouse & Touch Drag & Selection Logic
         function getCanvasMousePos(e) {
             const rect = canvasEl.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
             return {
-                x: e.clientX - rect.left,
-                y: e.clientY - rect.top
+                x: clientX - rect.left,
+                y: clientY - rect.top
             };
         }
 
-        function onMouseDown(e) {
-            const pos = getCanvasMousePos(e);
-
+        function handleStart(pos) {
             // 1. Check Node Click
             for (let i = world.nodes.length - 1; i >= 0; i--) {
                 const node = world.nodes[i];
                 const dx = pos.x - node.position.x;
                 const dy = pos.y - node.position.y;
-                if (Math.sqrt(dx * dx + dy * dy) <= 22) {
+                if (Math.sqrt(dx * dx + dy * dy) <= 30) {
                     selectObject(node);
                     isDragging = true;
                     dragTarget = node;
                     dragOffset = { x: dx, y: dy };
-                    return;
+                    return true;
                 }
             }
 
             // 2. Check Obstacle Click
             for (let i = world.obstacles.length - 1; i >= 0; i--) {
                 const obs = world.obstacles[i];
-                if (Math.abs(pos.x - obs.x) <= obs.width / 2 && Math.abs(pos.y - obs.y) <= obs.height / 2) {
+                if (Math.abs(pos.x - obs.x) <= obs.width / 2 + 10 && Math.abs(pos.y - obs.y) <= obs.height / 2 + 10) {
                     selectObject(obs);
                     isDragging = true;
                     dragTarget = obs;
                     dragOffset = { x: pos.x - obs.x, y: pos.y - obs.y };
-                    return;
+                    return true;
                 }
             }
 
@@ -1317,19 +1325,35 @@
                 const p2 = link.nodeB.position;
                 const midX = (p1.x + p2.x) / 2;
                 const midY = (p1.y + p2.y) / 2;
-                if (Math.abs(pos.x - midX) <= 60 && Math.abs(pos.y - midY) <= 15) {
+                if (Math.abs(pos.x - midX) <= 60 && Math.abs(pos.y - midY) <= 20) {
                     selectObject(link);
-                    return;
+                    return true;
                 }
             }
 
             // Clicked background -> Deselect
             deselectObject();
+            return false;
         }
 
-        function onMouseMove(e) {
-            if (!isDragging || !dragTarget) return;
+        function onMouseDown(e) {
             const pos = getCanvasMousePos(e);
+            handleStart(pos);
+        }
+
+        function onTouchStart(e) {
+            if (e.touches.length > 1) return;
+            const pos = getCanvasMousePos(e);
+            if (handleStart(pos)) {
+                e.preventDefault();
+            }
+        }
+
+        function handleMove(pos) {
+            if (!isDragging || !dragTarget) return;
+
+            // Hide property panel while dragging to avoid blocking view/asset
+            document.getElementById('propPanel').classList.remove('show');
 
             if (dragTarget.type === 'node') {
                 dragTarget.position.x = Math.max(30, Math.min(canvasEl.width / (window.devicePixelRatio || 1) - 30, pos.x - dragOffset.x));
@@ -1338,15 +1362,34 @@
                 dragTarget.x = pos.x - dragOffset.x;
                 dragTarget.y = pos.y - dragOffset.y;
             }
+        }
 
-            if (world.selectedObject) {
-                renderPropertiesPanel();
+        function onMouseMove(e) {
+            handleMove(getCanvasMousePos(e));
+        }
+
+        function onTouchMove(e) {
+            if (!isDragging || !dragTarget) return;
+            e.preventDefault();
+            handleMove(getCanvasMousePos(e));
+        }
+
+        function handleEnd() {
+            if (isDragging) {
+                isDragging = false;
+                dragTarget = null;
+                if (world.selectedObject) {
+                    renderPropertiesPanel();
+                }
             }
         }
 
         function onMouseUp() {
-            isDragging = false;
-            dragTarget = null;
+            handleEnd();
+        }
+
+        function onTouchEnd() {
+            handleEnd();
         }
 
         // ==========================================
