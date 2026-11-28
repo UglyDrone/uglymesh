@@ -45,7 +45,7 @@ jack_out = 3;         // how far the port fronts stick out past the board's port
 so       = 5;         // standoff height: room under the board (measured)
 above    = 23;        // board top to the top of the tallest part, fan or heatsink (measured)
 // mounting hole centres, [X along the port edge from its left end, Y back from the port edge] (measured)
-pcb_holes = [[9, 9], [89, 9], [9, 60], [89, 60]];
+pcb_holes = [[9, 9], [89, 9], [9, 59], [89, 59]];   // rear pair 1 mm forward of the measured 60 (first print)
                       // the board's holes are 3.3 mm: M3 screws into inserts in the standoffs
 // Front ports: [left, right] from the board's left end, [bottom, top] above the board's top face (measured), and
 // the margin around them for the plug: the socket stops 0.5 mm behind the wall, so the plug's moulding goes in a bit.
@@ -61,6 +61,7 @@ grill_area = [26, 68, 16, 58];
 /* [Power: DC-DC and XT60] */
 dcdc     = [23, 45, 6];   // width (X), length (Y), height with its parts (measured 44; +1 mm after the first print)
 dc_hole  = 2 + 3.5/2;     // one 3.5 mm hole, centred across the rear 23 mm end, its edge 2 mm from that end (measured)
+dc_front = 1.5;           // extra room in front of the DC-DC: the pocket's front wall moved forward (first print)
 dc_lift  = 4;             // the DC-DC sits on a standoff at the hole (tall enough for an insert) and a rib at the other end
 xt60_body  = [8.4, 16.4]; // panel cut (X, Z): mounted upright, the flange holes one above the other
 xt60_holes = 21;          // M2.5 self-tapping into the wall (as the uglyhat's XT60)
@@ -191,8 +192,8 @@ module base() difference() {
         }
         at([for (h = pcb_holes) [bx0 + h[0], by0 + h[1]]]) cylinder(d = 7.5, h = so);
         difference() {   // DC-DC pocket rim
-            translate([dcx - 1.6, dcy - 1.6, 0]) cube([dcdc[0] + 3.2, dcdc[1] + 3.2, dc_lift + 2]);
-            translate([dcx - 0.4, dcy - 0.4, -1]) cube([dcdc[0] + 0.8, dcdc[1] + 0.8, dc_lift + 4]);
+            translate([dcx - 1.6, dcy - dc_front - 1.6, 0]) cube([dcdc[0] + 3.2, dcdc[1] + dc_front + 3.2, dc_lift + 2]);
+            translate([dcx - 0.4, dcy - dc_front - 0.4, -1]) cube([dcdc[0] + 0.8, dcdc[1] + dc_front + 0.8, dc_lift + 4]);
         }
         translate([dc_hole_xy[0], dc_hole_xy[1], 0]) cylinder(d = 7.5, h = dc_lift);   // under the DC-DC's hole
         translate([dcx + 3, dcy + 1, 0]) cube([dcdc[0] - 6, 2, dc_lift]);                // rest for its other end
