@@ -209,6 +209,8 @@ eq "radio1 country" "$(g wireless.radio1.country)" "US"
 eq "radio0 htmode" "$(g wireless.radio0.htmode)" "HE40"
 eq "radio1 htmode" "$(g wireless.radio1.htmode)" "HE20"
 eq "radio1 channel" "$(g wireless.radio1.channel)" "165"
+eq "2.4 GHz mesh: no 802.11s forwarding" "$(g wireless.uglymesh_2g.mesh_fwding)" "0"
+eq "5 GHz mesh: no 802.11s forwarding" "$(g wireless.uglymesh_5g.mesh_fwding)" "0"
 checknot "bad htmode rejected" uglymesh join --5g-htmode HE33 --no-rollback
 checknot "bad country rejected" uglymesh join --country usa --no-rollback
 

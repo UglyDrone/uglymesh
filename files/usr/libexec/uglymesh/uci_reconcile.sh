@@ -105,6 +105,9 @@ reconcile_radio() {
 reconcile_radio "$RADIO_2G" "$CHAN_2G" "$HTMODE_2G"
 reconcile_radio "$RADIO_5G" "$CHAN_5G" "$HTMODE_5G"
 
+# 802.11s only provides single-hop peer links (mesh_fwding=0); multi-hop
+# forwarding is batman-adv's job, so the two do not route on top of each other.
+
 # Reconcile or create wifi-iface for 2.4G mesh
 IF_2G=$(uci -q show wireless | grep "\.device='${RADIO_2G}'" | grep "\.mode='mesh'" | head -n1 | cut -d'.' -f2)
 if [ -z "$IF_2G" ]; then
@@ -117,7 +120,7 @@ uci set wireless."${IF_2G}".network='lan mesh'
 uci set wireless."${IF_2G}".encryption='sae'
 uci set wireless."${IF_2G}".mesh_id="${MESH_ID}"
 uci set wireless."${IF_2G}".key="${MESH_KEY}"
-uci set wireless."${IF_2G}".mesh_fwding='1'
+uci set wireless."${IF_2G}".mesh_fwding='0'
 uci set wireless."${IF_2G}".mesh_rssi_threshold='0'
 uci set wireless."${IF_2G}".disabled='0'
 
@@ -133,7 +136,7 @@ uci set wireless."${IF_5G}".network='mesh'
 uci set wireless."${IF_5G}".encryption='sae'
 uci set wireless."${IF_5G}".mesh_id="${MESH_ID}"
 uci set wireless."${IF_5G}".key="${MESH_KEY}"
-uci set wireless."${IF_5G}".mesh_fwding='1'
+uci set wireless."${IF_5G}".mesh_fwding='0'
 uci set wireless."${IF_5G}".mesh_rssi_threshold='0'
 uci set wireless."${IF_5G}".mtu='1532'
 uci set wireless."${IF_5G}".disabled='0'
