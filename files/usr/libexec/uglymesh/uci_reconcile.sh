@@ -115,19 +115,34 @@ reconcile_radio "$RADIO_5G" "$CHAN_5G" "$HTMODE_5G"
 # hardif and put the wifi-iface in 'lan mesh' / 'mesh'; after a reload the
 # 2.4 GHz radio ended up in br-lan and batman lost both radios until reboot.
 
-# First mesh-mode wifi-iface on a radio (hand-made ones are adopted)
-find_mesh_iface() {
+# Mesh-mode wifi-ifaces on a radio
+mesh_ifaces_on() {
     local sec
     for sec in $(uci -X -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
-        if [ "$(uci -q get wireless."$sec".device)" = "$1" ] && [ "$(uci -q get wireless."$sec".mode)" = "mesh" ]; then
-            echo "$sec"
-            return 0
-        fi
+        [ "$(uci -q get wireless."$sec".device)" = "$1" ] && [ "$(uci -q get wireless."$sec".mode)" = "mesh" ] && echo "$sec"
     done
 }
 
+# The mesh wifi-iface UglyMesh manages on a radio: uglymesh_<band> if it
+# exists, else the first mesh one (hand-made ones are adopted). Any other
+# mesh wifi-iface on that radio is disabled: older versions failed to find
+# hand-made ones and added a second mesh interface per radio.
+find_mesh_iface() {
+    local radio="$1" own="$2" sec keep=""
+    uci -q get "wireless.$own" >/dev/null && [ "$(uci -q get "wireless.$own.device")" = "$radio" ] && keep="$own"
+    [ -n "$keep" ] || keep=$(mesh_ifaces_on "$radio" | head -n1)
+    for sec in $(mesh_ifaces_on "$radio"); do
+        [ "$sec" = "$keep" ] && continue
+        if [ "$(uci -q get wireless."$sec".disabled)" != "1" ]; then
+            log_warn "Disabling duplicate mesh wifi-iface $sec on $radio (keeping ${keep})"
+            uci set wireless."$sec".disabled='1'
+        fi
+    done
+    echo "$keep"
+}
+
 # Reconcile or create wifi-iface for 2.4G mesh
-IF_2G=$(find_mesh_iface "$RADIO_2G")
+IF_2G=$(find_mesh_iface "$RADIO_2G" uglymesh_2g)
 if [ -z "$IF_2G" ]; then
     IF_2G="uglymesh_2g"
     uci set wireless."${IF_2G}"=wifi-iface
@@ -144,7 +159,7 @@ uci set wireless."${IF_2G}".mtu='1532'
 uci set wireless."${IF_2G}".disabled='0'
 
 # Reconcile or create wifi-iface for 5G mesh
-IF_5G=$(find_mesh_iface "$RADIO_5G")
+IF_5G=$(find_mesh_iface "$RADIO_5G" uglymesh_5g)
 if [ -z "$IF_5G" ]; then
     IF_5G="uglymesh_5g"
     uci set wireless."${IF_5G}"=wifi-iface

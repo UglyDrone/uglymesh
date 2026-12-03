@@ -219,6 +219,18 @@ eq "mesh zone masq 0 kept" "$(g firewall.$Z.masq)" "0"
 eq "no ip6hint with lan_ip6hint none" "$(g network.lan.ip6hint)" ""
 eq "hostname" "$(g system.@system[0].hostname)" "maneta-001"
 
+section "duplicate mesh wifi-ifaces from older versions (like Tilardis)"
+reset
+for r in 0 1; do uci set wireless.default_radio$r.mode=mesh; uci set wireless.default_radio$r.network=lan; done
+uci set wireless.uglymesh_2g=wifi-iface; uci set wireless.uglymesh_2g.device=radio0; uci set wireless.uglymesh_2g.mode=mesh; uci set wireless.uglymesh_2g.network='lan mesh'
+uci set wireless.uglymesh_5g=wifi-iface; uci set wireless.uglymesh_5g.device=radio1; uci set wireless.uglymesh_5g.mode=mesh; uci set wireless.uglymesh_5g.network=mesh
+uci commit wireless
+uglymesh join $JOIN --no-rollback </dev/null >/dev/null 2>&1
+eq "uglymesh_2g kept and rewired" "$(g wireless.uglymesh_2g.network) $(g wireless.uglymesh_2g.disabled)" "meshif2 0"
+eq "uglymesh_5g kept and rewired" "$(g wireless.uglymesh_5g.network) $(g wireless.uglymesh_5g.disabled)" "meshif 0"
+eq "duplicates disabled" "$(g wireless.default_radio0.disabled) $(g wireless.default_radio1.disabled)" "1 1"
+eq "one enabled mesh iface per radio" "$(for x in $(uci show wireless | sed -n "s/^wireless\.\([^.]*\)\.mode='mesh'$/\1/p"); do [ "$(g wireless.$x.disabled)" = 1 ] || echo $x; done | wc -l)" "2"
+
 section "legacy dnsmasq confdir/conf_file removed"
 reset
 uci set dhcp.@dnsmasq[0].confdir=/tmp/uglymesh
