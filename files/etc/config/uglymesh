@@ -6,13 +6,24 @@ config core 'main'
 	option mesh_key ''
 	option ula_prefix ''
 	option ipv4_lan ''
+	# Wi-Fi regulatory country for both radios (e.g. US); unset = leave as is
+	#option country 'US'
+	# Upstream DNS for public names on nodes without a WAN (dnsmasq server=)
+	#list upstream_dns '192.168.2.1'
+	# Seconds to confirm a join/apply before it is rolled back (0 = never)
+	option rollback_timeout '120'
+	# BabelDNS: min seconds between reconciles, re-check of known zones
+	#option dns_interval '5'
+	#option dns_refresh '600'
 
 config radio 'radio24'
 	option band '2g'
 	option mesh_id 'uglymesh'
 	option channel '6'
+	#option htmode 'HE20'
 
 config radio 'radio5'
 	option band '5g'
 	option mesh_id 'uglymesh'
 	option channel '149'
+	#option htmode 'HE80'

@@ -1,5 +1,15 @@
 #!/bin/sh
 # UglyMesh UCI Reconciler for OpenWrt Subsystems
+#
+# Applies /etc/config/uglymesh to the native OpenWrt configs. It only adds,
+# changes or removes the entries UglyMesh owns; local additions (extra
+# dnsmasq servers and rebind domains, extra babeld filters, extra LAN
+# addresses, extra firewall zone members) are left alone. List values
+# UglyMesh added are recorded in the 'owned' section of /etc/config/uglymesh
+# so a later run can remove exactly those when they change.
+#
+# This script commits UCI changes but does not restart services and does no
+# rollback; use `uglymesh apply` / `uglymesh join` for that.
 
 . /usr/libexec/uglymesh/common.sh
 
@@ -7,14 +17,14 @@ ACTION="$1" # apply or leave
 
 if [ "$ACTION" = "leave" ]; then
     log_info "Executing uglymesh leave UCI reconciliation"
-    
+
     # Disable mesh interfaces in wireless
     for iface in $(uci -q show wireless | grep "\.mode='mesh'" | cut -d'.' -f2); do
         uci -q delete wireless."${iface}".key
         uci -q set wireless."${iface}".disabled='1'
     done
     uci commit wireless
-    
+
     # Set joined status to 0
     uci set uglymesh.main.joined='0'
     uci commit uglymesh
@@ -28,24 +38,48 @@ if [ "$ACTION" != "apply" ]; then
     exit 1
 fi
 
+fail() {
+    log_err "$1"
+    echo "Error: $1" >&2
+    exit 1
+}
+
 # Load parameters from /etc/config/uglymesh
-JOINED=$(uci -q get uglymesh.main.joined)
 NODE_ID=$(uci -q get uglymesh.main.node_id)
 BASE_DOMAIN=$(uci -q get uglymesh.main.base_domain)
 MESH_ID=$(uci -q get uglymesh.main.mesh_id)
 MESH_KEY=$(uci -q get uglymesh.main.mesh_key)
-ULA_PREFIX=$(uci -q get uglymesh.main.ula_prefix)
 IPV4_LAN=$(uci -q get uglymesh.main.ipv4_lan)
+UPSTREAM_DNS=$(uci -q get uglymesh.main.upstream_dns)
+COUNTRY=$(uci -q get uglymesh.main.country)
 
 CHAN_2G=$(uci -q get uglymesh.radio24.channel)
 CHAN_5G=$(uci -q get uglymesh.radio5.channel)
+HTMODE_2G=$(uci -q get uglymesh.radio24.htmode)
+HTMODE_5G=$(uci -q get uglymesh.radio5.htmode)
 
-# Validate parameters
+# Validate everything before touching any config
 if [ -z "$NODE_ID" ] || [ -z "$BASE_DOMAIN" ] || [ -z "$MESH_ID" ] || [ -z "$MESH_KEY" ] || [ -z "$IPV4_LAN" ]; then
-    log_err "Missing mandatory UglyMesh parameters during UCI reconciliation"
-    echo "Error: Incomplete UglyMesh configuration."
-    exit 1
+    fail "Incomplete UglyMesh configuration (node_id, base_domain, mesh_id, mesh_key and ipv4_lan are required)."
 fi
+validate_node_id "$NODE_ID" || fail "Invalid node_id '$NODE_ID'."
+validate_domain "$BASE_DOMAIN" || fail "Invalid base_domain '$BASE_DOMAIN'."
+
+LAN_INFO=$(ipv4_parse_cidr "$IPV4_LAN") || fail "Invalid ipv4_lan '$IPV4_LAN' (expected a.b.c.d/len, len 8-30)."
+LAN_NET=$(echo "$LAN_INFO" | cut -d' ' -f1)
+ROUTER_IP=$(echo "$LAN_INFO" | cut -d' ' -f2)
+LAN_LEN=$(echo "$LAN_INFO" | cut -d' ' -f3)
+ROUTER_CIDR="${ROUTER_IP}/${LAN_LEN}"
+
+[ -z "$CHAN_2G" ] || validate_channel "$CHAN_2G" || fail "Invalid 2.4 GHz channel '$CHAN_2G'."
+[ -z "$CHAN_5G" ] || validate_channel "$CHAN_5G" || fail "Invalid 5 GHz channel '$CHAN_5G'."
+[ -z "$COUNTRY" ] || validate_country "$COUNTRY" || fail "Invalid country '$COUNTRY' (two-letter code, e.g. US)."
+[ -z "$HTMODE_2G" ] || validate_htmode "$HTMODE_2G" || fail "Invalid 2.4 GHz htmode '$HTMODE_2G'."
+[ -z "$HTMODE_5G" ] || validate_htmode "$HTMODE_5G" || fail "Invalid 5 GHz htmode '$HTMODE_5G'."
+for s in $UPSTREAM_DNS; do
+    echo "$s" | grep -qE '^(/[^/]*/)?[0-9A-Fa-f:.]+(#[0-9]+)?$' \
+        || fail "Invalid upstream_dns '$s' (expected an IP, IP#port or /domain/IP)."
+done
 
 # 1. Update System Hostname
 log_info "Reconciling system hostname to ${NODE_ID}"
@@ -60,15 +94,16 @@ RADIO_5G=$(echo "$RADIOS" | cut -d':' -f2)
 # 3. Reconcile Wireless Configuration
 log_info "Reconciling wireless interfaces (2.4GHz on ${RADIO_2G}, 5GHz on ${RADIO_5G})"
 
-if uci -q get wireless."${RADIO_2G}" >/dev/null; then
-    uci set wireless."${RADIO_2G}".channel="${CHAN_2G}"
-    uci set wireless."${RADIO_2G}".disabled='0'
-fi
-
-if uci -q get wireless."${RADIO_5G}" >/dev/null; then
-    uci set wireless."${RADIO_5G}".channel="${CHAN_5G}"
-    uci set wireless."${RADIO_5G}".disabled='0'
-fi
+reconcile_radio() {
+    local radio="$1" chan="$2" htmode="$3"
+    uci -q get wireless."${radio}" >/dev/null || return 0
+    [ -n "$chan" ] && uci set wireless."${radio}".channel="${chan}"
+    [ -n "$htmode" ] && uci set wireless."${radio}".htmode="${htmode}"
+    [ -n "$COUNTRY" ] && uci set wireless."${radio}".country="${COUNTRY}"
+    uci set wireless."${radio}".disabled='0'
+}
+reconcile_radio "$RADIO_2G" "$CHAN_2G" "$HTMODE_2G"
+reconcile_radio "$RADIO_5G" "$CHAN_5G" "$HTMODE_5G"
 
 # Reconcile or create wifi-iface for 2.4G mesh
 IF_2G=$(uci -q show wireless | grep "\.device='${RADIO_2G}'" | grep "\.mode='mesh'" | head -n1 | cut -d'.' -f2)
@@ -106,20 +141,36 @@ uci set wireless."${IF_5G}".disabled='0'
 uci commit wireless
 
 # 4. Reconcile Network Configuration
-log_info "Reconciling network interfaces and IPv4 LAN (${IPV4_LAN})"
+log_info "Reconciling network interfaces and IPv4 LAN (${LAN_NET}, router ${ROUTER_CIDR})"
 
-# Extract router IP (first IP in /26)
-ROUTER_IP=$(echo "$IPV4_LAN" | awk -F'[/.]' '{print $1"."$2"."$3"."($4+1)}')
-ROUTER_CIDR="${ROUTER_IP}/26"
-
-# Configure LAN interface with derived IPv4
 uci set network.lan.proto='static'
 uci set network.lan.ip6assign='60'
 uci set network.lan.ip6hint='64'
 
-# Replace existing ipaddr or set it cleanly
+# The LAN router address is owned by UglyMesh; other addresses on the LAN
+# are kept. Without a record of what we set last time (first run of this
+# version), the first address is the one being replaced.
+PREV_LAN_ADDR=$(uci -q get uglymesh.owned.lan_ipaddr)
+KEEP_ADDRS=""
+first=1
+for a in $(uci -q get network.lan.ipaddr); do
+    drop=0
+    [ "$a" = "$ROUTER_CIDR" ] && drop=1
+    [ -n "$PREV_LAN_ADDR" ] && [ "$a" = "$PREV_LAN_ADDR" ] && drop=1
+    [ -z "$PREV_LAN_ADDR" ] && [ "$first" = "1" ] && drop=1
+    first=0
+    [ "$drop" = "0" ] && KEEP_ADDRS="$KEEP_ADDRS $a"
+done
 uci -q delete network.lan.ipaddr
 uci add_list network.lan.ipaddr="${ROUTER_CIDR}"
+NEED_NETMASK=0
+for a in $KEEP_ADDRS; do
+    uci add_list network.lan.ipaddr="$a"
+    case "$a" in */*) ;; *) NEED_NETMASK=1 ;; esac
+done
+[ "$NEED_NETMASK" = "0" ] && uci -q delete network.lan.netmask
+uci -q get uglymesh.owned >/dev/null || uci set uglymesh.owned=owned
+uci set uglymesh.owned.lan_ipaddr="${ROUTER_CIDR}"
 
 # Derive hardif mesh device names based on radio phys
 PHY_5G=$(echo "$RADIO_5G" | sed 's/radio/phy/')
@@ -174,47 +225,126 @@ uci set network.meshif2.multipath='off'
 uci commit network
 
 # 5. Reconcile Babeld Configuration
+#
+# UglyMesh owns named sections uglymesh_*; everything else in
+# /etc/config/babeld is local and kept. Order: general, our interfaces, the
+# local sections, our allow filters, and our final "deny other local routes"
+# filter last (babeld uses the first matching filter, so local filters win).
 log_info "Reconciling babeld routing config"
 
-# Reset babeld config to clean state
-cat <<EOF > /etc/config/babeld
-config general
-	option local_port '33123'
-	option ubus_bindings 'true'
+[ -f "$UGLYMESH_CONFIG_DIR/babeld" ] || : > "$UGLYMESH_CONFIG_DIR/babeld"
 
-config interface
-	option ifname 'batmesh'
-	option type 'wired'
+# Sorted one-line signature of a section: "=type .opt='val' ..."
+babeld_sig() {
+    uci -X -q show "babeld.$1" | sed "s/^babeld\.$1//" | LC_ALL=C sort | tr '\n' ' '
+}
+sig_of() {
+    printf '%s\n' "$@" | LC_ALL=C sort | tr '\n' ' '
+}
+babeld_sections() {
+    uci -X -q show babeld | sed -n "s/^babeld\.\([^.=]*\)=\(.*\)$/\1 \2/p"
+}
 
-config interface
-	option ifname 'batmesh2'
-	option type 'wireless'
+# Adopt an unnamed section written by older UglyMesh versions (which rewrote
+# /etc/config/babeld wholesale) by renaming it to its owned name, so it is
+# not duplicated. $1 = owned name, $2 = section type, $3 = matcher function.
+babeld_adopt() {
+    local owned="$1" stype="$2" match="$3" name type
+    uci -q get "babeld.$owned" >/dev/null && return 0
+    babeld_sections | while read -r name type; do
+        case "$name" in uglymesh_*) continue ;; esac
+        [ "$type" = "$stype" ] || continue
+        if $match "$name"; then
+            uci rename "babeld.$name=$owned"
+            uci commit babeld
+            break
+        fi
+    done
+    uci -q get "babeld.$owned" >/dev/null || uci set "babeld.$owned=$stype"
+}
 
-config filter
-	option type 'redistribute'
-	option ip '::/0'
-	option ge '64'
-	option le '64'
-	option action 'allow'
+match_if_batmesh() { [ "$(uci -q get "babeld.$1.ifname")" = "batmesh" ]; }
+match_if_batmesh2() { [ "$(uci -q get "babeld.$1.ifname")" = "batmesh2" ]; }
+match_ula64() {
+    [ "$(babeld_sig "$1")" = "$(sig_of "=filter" ".type='redistribute'" ".ip='::/0'" ".ge='64'" ".le='64'" ".action='allow'")" ]
+}
+match_lan4() {
+    local ip
+    ip=$(uci -q get "babeld.$1.ip")
+    [ "$(babeld_sig "$1")" = "$(sig_of "=filter" ".type='redistribute'" ".ip='$ip'" ".action='allow'")" ] || return 1
+    # Old versions always wrote the derived 10.x /26 here
+    [ "$ip" = "$LAN_NET" ] || echo "$ip" | grep -qE '^10\.[0-9]+\.[0-9]+\.[0-9]+/26$'
+}
+match_default4() {
+    [ "$(babeld_sig "$1")" = "$(sig_of "=filter" ".type='redistribute'" ".ip='0.0.0.0/0'" ".le='0'" ".proto='4'" ".metric='512'" ".action='allow'")" ]
+}
+match_deny_local() {
+    [ "$(babeld_sig "$1")" = "$(sig_of "=filter" ".type='redistribute'" ".local='true'" ".action='deny'")" ]
+}
 
-config filter
-	option type 'redistribute'
-	option ip '${IPV4_LAN}'
-	option action 'allow'
+# general: our options go on the first general section, whoever made it
+GENERAL=$(babeld_sections | awk '$2 == "general" { print $1; exit }')
+if [ -z "$GENERAL" ]; then
+    GENERAL="uglymesh_general"
+    uci set babeld.$GENERAL=general
+fi
+uci set babeld.$GENERAL.local_port='33123'
+uci set babeld.$GENERAL.ubus_bindings='true'
+uci commit babeld
 
-config filter
-	option type 'redistribute'
-	option ip '0.0.0.0/0'
-	option le '0'
-	option proto '4'
-	option metric '512'
-	option action 'allow'
+babeld_adopt uglymesh_batmesh interface match_if_batmesh
+uci set babeld.uglymesh_batmesh.ifname='batmesh'
+uci set babeld.uglymesh_batmesh.type='wired'
 
-config filter
-	option type 'redistribute'
-	option local 'true'
-	option action 'deny'
-EOF
+babeld_adopt uglymesh_batmesh2 interface match_if_batmesh2
+uci set babeld.uglymesh_batmesh2.ifname='batmesh2'
+uci set babeld.uglymesh_batmesh2.type='wireless'
+
+babeld_adopt uglymesh_ula64 filter match_ula64
+uci set babeld.uglymesh_ula64.type='redistribute'
+uci set babeld.uglymesh_ula64.ip='::/0'
+uci set babeld.uglymesh_ula64.ge='64'
+uci set babeld.uglymesh_ula64.le='64'
+uci set babeld.uglymesh_ula64.action='allow'
+
+babeld_adopt uglymesh_lan4 filter match_lan4
+uci set babeld.uglymesh_lan4.type='redistribute'
+uci set babeld.uglymesh_lan4.ip="${LAN_NET}"
+uci set babeld.uglymesh_lan4.action='allow'
+
+babeld_adopt uglymesh_default4 filter match_default4
+uci set babeld.uglymesh_default4.type='redistribute'
+uci set babeld.uglymesh_default4.ip='0.0.0.0/0'
+uci set babeld.uglymesh_default4.le='0'
+uci set babeld.uglymesh_default4.proto='4'
+uci set babeld.uglymesh_default4.metric='512'
+uci set babeld.uglymesh_default4.action='allow'
+
+babeld_adopt uglymesh_deny_local filter match_deny_local
+uci set babeld.uglymesh_deny_local.type='redistribute'
+uci set babeld.uglymesh_deny_local.local='true'
+uci set babeld.uglymesh_deny_local.action='deny'
+
+uci commit babeld
+
+# Reorder in one uci process so unnamed section ids stay consistent
+OWNED_HEAD="uglymesh_batmesh uglymesh_batmesh2"
+OWNED_TAIL="uglymesh_ula64 uglymesh_lan4 uglymesh_default4 uglymesh_deny_local"
+ALL_SECTIONS=$(babeld_sections)
+{
+    i=0
+    for s in $(echo "$ALL_SECTIONS" | awk '$2 == "general" { print $1 }') $OWNED_HEAD; do
+        echo "reorder babeld.$s=$i"; i=$((i + 1))
+    done
+    for s in $(echo "$ALL_SECTIONS" | awk '$2 != "general" { print $1 }'); do
+        case " $OWNED_HEAD $OWNED_TAIL " in *" $s "*) continue ;; esac
+        echo "reorder babeld.$s=$i"; i=$((i + 1))
+    done
+    for s in $OWNED_TAIL; do
+        echo "reorder babeld.$s=$i"; i=$((i + 1))
+    done
+    echo "commit babeld"
+} | uci -X batch >/dev/null
 
 # 6. Reconcile DHCP / Dnsmasq / Odhcpd Configuration
 FULL_DOMAIN="${NODE_ID}.${BASE_DOMAIN}"
@@ -226,16 +356,18 @@ uci set dhcp.@dnsmasq[0].expandhosts='1'
 uci set dhcp.@dnsmasq[0].localservice='0'
 uci set dhcp.@dnsmasq[0].rebind_protection='1'
 
-# Rebind protection exception for base domain and node domain
-uci -q delete dhcp.@dnsmasq[0].rebind_domain
-uci add_list dhcp.@dnsmasq[0].rebind_domain="${BASE_DOMAIN}"
-uci add_list dhcp.@dnsmasq[0].rebind_domain="/${BASE_DOMAIN}/"
-uci add_list dhcp.@dnsmasq[0].rebind_domain="${FULL_DOMAIN}"
-uci add_list dhcp.@dnsmasq[0].rebind_domain="/${FULL_DOMAIN}/"
+# Rebind protection exceptions for the mesh domains (local entries are kept)
+uci_owned_list "dhcp.@dnsmasq[0].rebind_domain" rebind_domain \
+    "${BASE_DOMAIN}" "/${BASE_DOMAIN}/" "${FULL_DOMAIN}" "/${FULL_DOMAIN}/"
 
-# Add confdir /tmp/uglymesh and conf_file for dynamic BabelDNS server entries
-uci set dhcp.@dnsmasq[0].confdir="/tmp/uglymesh"
-uci set dhcp.@dnsmasq[0].conf_file="/tmp/uglymesh/babeldns.conf"
+# Upstream resolvers for nodes without a WAN (local server entries are kept)
+uci_owned_list "dhcp.@dnsmasq[0].server" dns_server $UPSTREAM_DNS
+
+# BabelDNS zone forwarders: a servers-file, re-read by dnsmasq on SIGHUP.
+# Older versions pointed confdir/conf_file at /tmp/uglymesh instead.
+[ "$(uci -q get dhcp.@dnsmasq[0].confdir)" = "/tmp/uglymesh" ] && uci -q delete dhcp.@dnsmasq[0].confdir
+[ "$(uci -q get dhcp.@dnsmasq[0].conf_file)" = "/tmp/uglymesh/babeldns.conf" ] && uci -q delete dhcp.@dnsmasq[0].conf_file
+uci set dhcp.@dnsmasq[0].serversfile="${UGLYMESH_SERVERS_FILE}"
 
 # Odhcpd router advertisement setup
 uci set dhcp.lan.ra='server'
@@ -262,36 +394,27 @@ uci set firewall."${MESH_ZONE}".output='ACCEPT'
 uci set firewall."${MESH_ZONE}".forward='ACCEPT'
 uci set firewall."${MESH_ZONE}".masq='1'
 
-# Set network and device list to mesh, mesh2, batmesh, batmesh2
-uci -q delete firewall."${MESH_ZONE}".network
-uci add_list firewall."${MESH_ZONE}".network='mesh'
-uci add_list firewall."${MESH_ZONE}".network='mesh2'
+# Mesh zone members (local additions are kept)
+uci_list_ensure firewall."${MESH_ZONE}".network 'mesh'
+uci_list_ensure firewall."${MESH_ZONE}".network 'mesh2'
+uci_list_ensure firewall."${MESH_ZONE}".device 'batmesh'
+uci_list_ensure firewall."${MESH_ZONE}".device 'batmesh2'
 
-uci -q delete firewall."${MESH_ZONE}".device
-uci add_list firewall."${MESH_ZONE}".device='batmesh'
-uci add_list firewall."${MESH_ZONE}".device='batmesh2'
-
-# Ensure forwardings exist (lan <-> mesh, mesh -> wan)
-F_LM=$(uci -q show firewall | grep "\.src='lan'" | grep "\.dest='mesh'" | head -n1 | cut -d'.' -f2)
-if [ -z "$F_LM" ]; then
-    F_LM=$(uci add firewall forwarding)
-fi
-uci set firewall."${F_LM}".src='lan'
-uci set firewall."${F_LM}".dest='mesh'
-
-F_ML=$(uci -q show firewall | grep "\.src='mesh'" | grep "\.dest='lan'" | head -n1 | cut -d'.' -f2)
-if [ -z "$F_ML" ]; then
-    F_ML=$(uci add firewall forwarding)
-fi
-uci set firewall."${F_ML}".src='mesh'
-uci set firewall."${F_ML}".dest='lan'
-
-F_MW=$(uci -q show firewall | grep "\.src='mesh'" | grep "\.dest='wan'" | head -n1 | cut -d'.' -f2)
-if [ -z "$F_MW" ]; then
-    F_MW=$(uci add firewall forwarding)
-fi
-uci set firewall."${F_MW}".src='mesh'
-uci set firewall."${F_MW}".dest='wan'
+# Ensure forwardings exist (lan <-> mesh, mesh -> wan), without duplicates
+ensure_forwarding() {
+    local src="$1" dest="$2" sec
+    for sec in $(uci -X -q show firewall | sed -n "s/^firewall\.\([^.=]*\)=forwarding$/\1/p"); do
+        if [ "$(uci -q get firewall."$sec".src)" = "$src" ] && [ "$(uci -q get firewall."$sec".dest)" = "$dest" ]; then
+            return 0
+        fi
+    done
+    sec=$(uci add firewall forwarding)
+    uci set firewall."$sec".src="$src"
+    uci set firewall."$sec".dest="$dest"
+}
+ensure_forwarding lan mesh
+ensure_forwarding mesh lan
+ensure_forwarding mesh wan
 
 # Accept all incoming traffic from mesh zone (Babel, DNS, ICMPv6, etc.)
 RULE_ALL=$(uci -q show firewall | grep "\.name='Allow-Mesh-All'" | head -n1 | cut -d'.' -f2)
@@ -304,14 +427,17 @@ uci set firewall."${RULE_ALL}".target='ACCEPT'
 
 uci commit firewall
 
+# Record what we own
+uci commit uglymesh
+
 # Ensure IPv6 link-local is enabled on sysctl
 sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
 sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1
 sysctl -w net.ipv6.conf.batmesh.disable_ipv6=0 >/dev/null 2>&1
 sysctl -w net.ipv6.conf.batmesh2.disable_ipv6=0 >/dev/null 2>&1
 
-# Ensure runtime directory for dynamic BabelDNS config exists
-mkdir -p /tmp/uglymesh
+# Runtime directory and (empty) servers-file for BabelDNS
+ensure_runtime_files
 
 log_info "UCI reconciliation completed successfully."
 exit 0

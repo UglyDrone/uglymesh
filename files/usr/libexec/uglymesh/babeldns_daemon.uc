@@ -1,215 +1,176 @@
 #!/usr/bin/ucode
+//
+// BabelDNS: forward the .<base_domain> zones of other mesh nodes.
+//
+// Remote ULA /64 prefixes are read from babeld; each new prefix's DNS
+// server (<prefix>::1) is asked for its own PTR name, which gives the
+// node's zone. Results are cached per prefix, so only new prefixes are
+// probed (failures are retried with backoff, known zones re-checked every
+// `dns_refresh` seconds). Route events from `ip -6 monitor route` only mark
+// the state dirty; reconciling happens at most once per `dns_interval`
+// seconds. The zone forwarders go into a dnsmasq servers-file, written in
+// place (it may be bind-mounted into dnsmasq's jail), and dnsmasq re-reads
+// it on SIGHUP, so it is never restarted for a zone change.
+//
+// Legacy mode: until `uglymesh apply` has moved dnsmasq to the servers-file,
+// dnsmasq still loads /tmp/uglymesh/babeldns.conf (conf_file) and would not
+// start without it, so that file is kept and dnsmasq restarted on changes.
 
 let fs = require("fs");
 let ubus = require("ubus");
 
-// Configuration directory and file paths
-let CONF_DIR = "/tmp/uglymesh";
-let CONF_FILE = CONF_DIR + "/babeldns.conf";
-let CONF_TMP = CONF_DIR + "/babeldns.conf.tmp";
+let lib = loadfile(sourcepath(0, true) + "/babeldns_lib.uc")();
 
-// Read local node configuration from UCI
-let node_id = "";
-let base_domain = "";
-let ula_prefix = "";
-
-function load_node_config() {
-    let p1 = fs.popen("uci -q get uglymesh.main.node_id");
-    if (p1) { node_id = trim(p1.read("all")); p1.close(); }
-    
-    let p2 = fs.popen("uci -q get uglymesh.main.base_domain");
-    if (p2) { base_domain = trim(p2.read("all")); p2.close(); }
-    
-    let p3 = fs.popen("uci -q get network.globals.ula_prefix");
-    if (p3) { ula_prefix = trim(p3.read("all")); p3.close(); }
-
-    if (!base_domain) base_domain = "manet";
-}
-
-load_node_config();
-let own_zone = node_id ? (node_id + "." + base_domain) : "";
+let RUN_DIR = "/tmp/uglymesh";
+let SERVERS_FILE = RUN_DIR + "/babeldns.servers";
+let LEGACY_CONF = RUN_DIR + "/babeldns.conf";
 
 function log_msg(msg) {
-    fs.popen(sprintf("logger -t babeldns '%s'", msg));
+    system(["logger", "-t", "babeldns", msg]);
 }
 
-// Direct reverse DNS lookup (PTR probe) against remote candidate server
-function probe_dns_zone(server_ip) {
-    if (!server_ip) return null;
-    
-    let cmd = sprintf("nslookup %s %s 2>/dev/null", server_ip, server_ip);
-    let p = fs.popen(cmd);
+function uci_get(path) {
+    let p = fs.popen("uci -q get " + path);
+    if (!p) return "";
+    let v = trim(p.read("all") || "");
+    p.close();
+    return v;
+}
+
+function int_opt(path, dflt) {
+    let v = int(uci_get(path));
+    return (v > 0) ? v : dflt;
+}
+
+let node_id = uci_get("uglymesh.main.node_id");
+let base_domain = uci_get("uglymesh.main.base_domain") || "manet";
+let ula_prefix = uci_get("network.globals.ula_prefix") || uci_get("uglymesh.main.ula_prefix");
+let own_zone = node_id ? (node_id + "." + base_domain) : "";
+
+let INTERVAL = int_opt("uglymesh.main.dns_interval", 5);      // min s between reconciles
+let REFRESH = int_opt("uglymesh.main.dns_refresh", 600);      // re-check known zones
+let PERIODIC = 30;                                             // reconcile even without events
+// dnsmasq not yet switched to the servers-file by `uglymesh apply`
+let LEGACY = uci_get("dhcp.@dnsmasq[0].serversfile") != SERVERS_FILE;
+let TARGET = LEGACY ? LEGACY_CONF : SERVERS_FILE;
+
+let cache_opts = { retry_min: 15, retry_max: 300, refresh: REFRESH, max_fails: 3 };
+
+let cache = {};
+let conn = null;
+
+function bus() {
+    if (!conn)
+        conn = ubus.connect();
+    return conn;
+}
+
+function probe(server) {
+    let p = fs.popen(sprintf("nslookup %s %s 2>/dev/null", server, server));
     if (!p) return null;
-    
     let out = p.read("all");
     p.close();
-    
-    if (!out) return null;
-
-    // Parse nslookup output for name
-    // Format line: "name = maneta-002.maneta-002.manet" or "maneta-002.manet."
-    let host = null;
-    for (let line in split(out, "\n")) {
-        line = trim(line);
-        if (index(line, "name =") >= 0) {
-            host = trim(split(line, "=")[1]);
-            break;
-        } else if (index(line, "name:") >= 0) {
-            host = trim(split(line, ":")[1]);
-            break;
-        }
-    }
-
-    if (!host) {
-        log_msg(sprintf("PTR probe to %s returned no PTR record or failed", server_ip));
+    let res = lib.parse_ptr(out, base_domain, own_zone);
+    if (res.error) {
+        log_msg(sprintf("PTR probe of %s: %s", server, res.error));
         return null;
     }
-
-    // Strip trailing dot if present
-    if (substr(host, -1) == ".") {
-        host = substr(host, 0, length(host) - 1);
-    }
-
-    // Extract remote zone
-    // Example host: maneta-002.maneta-002.manet -> zone: maneta-002.manet
-    // Example host: node1.manet -> zone: node1.manet
-    let parts = split(host, ".");
-    if (length(parts) < 2) {
-        log_msg(sprintf("PTR response %s from %s is not a valid domain name", host, server_ip));
-        return null;
-    }
-
-    let derived_zone = "";
-    if (length(parts) >= 3 && parts[0] == parts[1]) {
-        // Duplicated prefix pattern: maneta-002.maneta-002.manet
-        derived_zone = join(".", slice(parts, 1));
-    } else {
-        derived_zone = host;
-    }
-
-    // Validation rules:
-    // 1. Syntactically valid zone below base domain
-    let suffix = "." + base_domain;
-    if (substr(derived_zone, -length(suffix)) != suffix) {
-        log_msg(sprintf("Validation failed for PTR response %s from %s: does not end with base domain %s", derived_zone, server_ip, suffix));
-        return null;
-    }
-
-    // 2. Zone is not the local node's own zone
-    if (own_zone && derived_zone == own_zone) {
-        log_msg(sprintf("Ignoring PTR response %s from %s: matches local node zone", derived_zone, server_ip));
-        return null;
-    }
-
-    log_msg(sprintf("Successfully discovered remote zone %s via candidate DNS %s", derived_zone, server_ip));
-    return derived_zone;
+    log_msg(sprintf("Zone %s is served by %s", res.zone, server));
+    return res.zone;
 }
 
-// Reconcile DNS forwarding configuration from Babel routes
-function reconcile_dns() {
-    load_node_config();
-    
-    let discovered_servers = {};
-    let conn = ubus.connect();
-    
-    if (conn) {
-        let b_routes = conn.call("babeld", "get_routes");
-        let r_list = [];
-        if (b_routes) {
-            if (b_routes.IPv6) { for (let r in b_routes.IPv6) push(r_list, r); }
-            if (b_routes.routes) { for (let r in b_routes.routes) push(r_list, r); }
-            if (type(b_routes) == "array") { for (let r in b_routes) push(r_list, r); }
+function read_file(path) {
+    let f = fs.open(path, "r");
+    if (!f) return null;
+    let s = f.read("all");
+    f.close();
+    return s ?? "";
+}
+
+// Truncate and rewrite (same inode), see header
+function write_in_place(path, content) {
+    let f = fs.open(path, "w");
+    if (!f) return false;
+    f.write(content);
+    f.close();
+    return true;
+}
+
+function hup_dnsmasq() {
+    let c = bus();
+    let ok = c ? c.call("service", "signal", { name: "dnsmasq", signal: 1 }) : null;
+    if (ok == null)
+        system("killall -HUP dnsmasq 2>/dev/null");
+}
+
+function reconcile() {
+    let c = bus();
+    let routes = c ? c.call("babeld", "get_routes") : null;
+    if (c && routes == null)
+        conn = null;    // babeld restarted or bus gone: reconnect next time
+
+    let prefixes = lib.remote_prefixes(routes, ula_prefix);
+    lib.update_cache(cache, prefixes, time(), probe, cache_opts);
+
+    let content = lib.render_servers(cache);
+    if (content != read_file(TARGET)) {
+        if (!write_in_place(TARGET, content)) {
+            log_msg("Failed to write " + TARGET);
+            return;
         }
-
-        for (let r in r_list) {
-            let pfix = r.address || r.prefix;
-            // Look for remote IPv6 /64 routes (installed routes with via hop or remote origin)
-            if (r.installed && pfix && (r.via || r.refmetric > 0 || !r.installed_locally)) {
-                let parts = split(pfix, "/");
-                if (length(parts) == 2 && parts[1] == "64") {
-                    let prefix_addr = parts[0];
-                    // Ignore non-ULA or local prefixes
-                    let p_low = lc(prefix_addr);
-                    if (substr(p_low, 0, 2) == "fd" || substr(p_low, 0, 2) == "fc") {
-                        // Construct candidate DNS IP prefix::1
-                        let cand_dns = prefix_addr;
-                        if (substr(cand_dns, -2) == "::") {
-                            cand_dns = cand_dns + "1";
-                        } else if (substr(cand_dns, -1) == ":") {
-                            cand_dns = cand_dns + "1";
-                        } else {
-                            cand_dns = cand_dns + "::1";
-                        }
-
-                        log_msg(sprintf("Inspecting remote IPv6 /64 prefix %s -> candidate DNS %s", pfix, cand_dns));
-
-                        // Probe PTR for remote zone
-                        let zone = probe_dns_zone(cand_dns);
-                        if (zone) {
-                            discovered_servers[zone] = cand_dns;
-                        }
-                    }
-                }
-            }
+        let n = (content == "") ? 0 : length(split(trim(content), "\n"));
+        if (LEGACY) {
+            log_msg(sprintf("Updated zone forwarders (%d zones); restarting dnsmasq (legacy config, run 'uglymesh apply')", n));
+            system("/etc/init.d/dnsmasq restart 2>/dev/null");
+        } else {
+            log_msg(sprintf("Updated zone forwarders (%d zones); signalling dnsmasq", n));
+            hup_dnsmasq();
         }
-        conn.disconnect();
-    }
-
-    // Prepare temporary file content
-    fs.mkdir(CONF_DIR);
-    let tmp_file = fs.open(CONF_TMP, "w");
-    if (!tmp_file) {
-        log_msg("Failed to open temporary babeldns config file for writing");
-        return;
-    }
-
-    tmp_file.write("# Automatically generated by BabelDNS service - DO NOT EDIT\n");
-    for (let zone, dns_ip in discovered_servers) {
-        tmp_file.write(sprintf("server=/%s/%s\n", zone, dns_ip));
-    }
-    tmp_file.close();
-
-    // Atomic compare and swap
-    let old_content = "";
-    let f_old = fs.open(CONF_FILE, "r");
-    if (f_old) {
-        old_content = f_old.read("all");
-        f_old.close();
-    }
-
-    let f_new = fs.open(CONF_TMP, "r");
-    let new_content = f_new ? f_new.read("all") : "";
-    if (f_new) f_new.close();
-
-    if (old_content != new_content) {
-        fs.rename(CONF_TMP, CONF_FILE);
-        log_msg(sprintf("Updated BabelDNS forwarding rules (%d zones discovered). Restarting dnsmasq.", length(keys(discovered_servers))));
-        fs.popen("/etc/init.d/dnsmasq restart 2>/dev/null");
-    } else {
-        fs.unlink(CONF_TMP);
     }
 }
 
-// Initial reconciliation at service start
-log_msg("BabelDNS service started. Performing initial reconciliation.");
-reconcile_dns();
+// Startup
+fs.mkdir(RUN_DIR);
+if (!LEGACY && uci_get("dhcp.@dnsmasq[0].conf_file") != LEGACY_CONF)
+    fs.unlink(LEGACY_CONF);
+if (read_file(TARGET) == null) {
+    // dnsmasq started without the file: with the servers-file its jail lacks
+    // the mount, with the legacy conf_file it did not start at all. Create
+    // it and restart dnsmasq once (normally /etc/init.d/uglymesh creates the
+    // servers-file at boot, before dnsmasq starts).
+    write_in_place(TARGET, "");
+    system("/etc/init.d/dnsmasq restart 2>/dev/null");
+}
 
-// Event Loop: Monitor kernel IPv6 route events with 1-second debounce
-let p_mon = fs.popen("ip -6 monitor route");
-if (!p_mon) {
+log_msg(sprintf("BabelDNS started (zone %s, interval %ds%s)", own_zone || "-", INTERVAL,
+                LEGACY ? ", legacy dnsmasq config: run 'uglymesh apply'" : ""));
+reconcile();
+
+// Route events and a ticker on one pipe; reconcile only on ticks
+let mon = fs.popen(sprintf("ip -6 monitor route & while sleep %d; do echo babeldns-tick; done", INTERVAL));
+if (!mon) {
     log_msg("Failed to start ip -6 monitor route");
     exit(1);
 }
 
-let last_trigger = 0;
+let dirty = false;
+let last = time();
 while (true) {
-    let line = p_mon.read("line");
-    if (line == null) break;
-    
-    // Simple 1-second debounce logic
-    // In ucode, read loop triggers on route lines; pause brief window before reconciling
-    fs.popen("sleep 1");
-    reconcile_dns();
+    let line = mon.read("line");
+    if (line == null || line == "")
+        break;
+    if (trim(line) != "babeldns-tick") {
+        dirty = true;
+        continue;
+    }
+    let now = time();
+    if (dirty || now - last >= PERIODIC) {
+        dirty = false;
+        last = now;
+        reconcile();
+    }
 }
 
-p_mon.close();
+mon.close();
+log_msg("Route monitor ended; exiting (procd respawns)");
+exit(1);

@@ -26,7 +26,7 @@ endef
 
 define Build/Compile
 	# No compilation needed for scripts/config files
-enddefine
+endef
 
 define Package/uglymesh/install
 	$(INSTALL_DIR) $(1)/usr/sbin
@@ -38,12 +38,18 @@ define Package/uglymesh/install
 	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/radio_config.sh $(1)/usr/libexec/uglymesh/radio_config.sh
 	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/uci_reconcile.sh $(1)/usr/libexec/uglymesh/uci_reconcile.sh
 	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/babeldns_daemon.uc $(1)/usr/libexec/uglymesh/babeldns_daemon.uc
+	$(INSTALL_DATA) ./files/usr/libexec/uglymesh/babeldns_lib.uc $(1)/usr/libexec/uglymesh/babeldns_lib.uc
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/uglymesh $(1)/etc/config/uglymesh
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/babeldns $(1)/etc/init.d/babeldns
-enddefine
+	$(INSTALL_BIN) ./files/etc/init.d/uglymesh $(1)/etc/init.d/uglymesh
+endef
+
+define Package/uglymesh/conffiles
+/etc/config/uglymesh
+endef
 
 $(eval $(call BuildPackage,uglymesh))

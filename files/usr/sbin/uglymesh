@@ -4,38 +4,254 @@
 . /usr/libexec/uglymesh/common.sh
 
 show_usage() {
-    cat <<EOF
+    cat <<USAGE
 UglyMesh V0 - Self-Configuring OpenWrt MANET
 
 Usage:
-  uglymesh join --domain <domain> --mesh-id <id> --mesh-key <key> \\
-                --2g-channel <chan> --5g-channel <chan> [--id <node-id>]
+  uglymesh join [--domain <domain>] [--mesh-id <id>] [--mesh-key <key>]
+                [--2g-channel <chan>] [--5g-channel <chan>] [--id <node-id>]
+                [--ipv4-lan <cidr> | --renumber] [--country <CC>]
+                [--2g-htmode <mode>] [--5g-htmode <mode>] [--upstream-dns <ip>]
+                [--timeout <s> | --no-rollback]
+  uglymesh apply [--timeout <s> | --no-rollback]
+  uglymesh confirm
+  uglymesh rollback
   uglymesh leave
   uglymesh status
   uglymesh --help
 
 Commands:
   join      Configure and join the L3 MANET mesh network
+  apply     Re-apply /etc/config/uglymesh to the system (after editing it)
+  confirm   Keep the configuration from the last join/apply
+  rollback  Revert the last unconfirmed join/apply now
   leave     Disconnect from radio MANET while retaining local LAN identity
   status    Show comprehensive UglyMesh node, radio, Babel, and DNS status
 
-Options for join:
-  --domain <domain>       Base MANET domain (e.g. manet)
+Options for join (each defaults to the value already in /etc/config/uglymesh):
+  --domain <domain>      Base MANET domain (e.g. manet)
   --mesh-id <id>         802.11s network name (e.g. uglymesh)
   --mesh-key <key>       Secure mesh key / passphrase
   --2g-channel <chan>    2.4 GHz Wi-Fi channel
   --5g-channel <chan>    5 GHz Wi-Fi channel
-  --id, --node_id <id>   Optional node ID (updates OpenWrt system hostname)
-EOF
+  --id, --node-id <id>   Node ID, also the system hostname. Default: the
+                         configured one, else a hand-set hostname, else
+                         ${UGLYMESH_NODE_PREFIX}-<last 4 hex digits of the label/LAN MAC>
+  --ipv4-lan <cidr>      Use this IPv4 LAN instead of the derived /26, e.g.
+                         192.168.2.1/24 (router .1) for infrastructure nodes
+  --renumber             Re-derive the IPv4 LAN /26 from the ULA even if one
+                         is already configured (changes the LAN addresses!)
+  --country <CC>         Wi-Fi regulatory country for both radios (e.g. US)
+  --2g-htmode <mode>     2.4 GHz htmode (e.g. HE20, HE40)
+  --5g-htmode <mode>     5 GHz htmode (e.g. HE20, HE80)
+  --upstream-dns <ip>    Upstream DNS server for public names (repeatable),
+                         for nodes without a WAN
+
+Rollback (join and apply):
+  The previous configs are kept and restored automatically unless
+  'uglymesh confirm' runs within the timeout (default ${UGLYMESH_DEFAULT_ROLLBACK_TIMEOUT}s, option
+  uglymesh.main.rollback_timeout). On a terminal you are asked to confirm.
+  --timeout <s>          Rollback timeout in seconds
+  --no-rollback          Apply without a safety net
+USAGE
+}
+
+# Convert a dotted netmask to a prefix length
+netmask_to_len() {
+    local oldifs="$IFS" o len=0
+    IFS=.
+    set -- $1
+    IFS="$oldifs"
+    for o in "$@"; do
+        case "$o" in
+            255) len=$((len + 8)) ;; 254) len=$((len + 7)) ;; 252) len=$((len + 6)) ;;
+            248) len=$((len + 5)) ;; 240) len=$((len + 4)) ;; 224) len=$((len + 3)) ;;
+            192) len=$((len + 2)) ;; 128) len=$((len + 1)) ;; 0) ;;
+            *) return 1 ;;
+        esac
+    done
+    echo "$len"
+}
+
+# Current LAN router address as a.b.c.d/len, from network.lan
+current_lan_cidr() {
+    local addr mask len
+    addr=$(uci -q get network.lan.ipaddr | cut -d' ' -f1)
+    [ -n "$addr" ] || return 1
+    case "$addr" in
+        */*) echo "$addr" ;;
+        *)
+            mask=$(uci -q get network.lan.netmask)
+            len=$(netmask_to_len "${mask:-255.255.255.0}") || return 1
+            echo "${addr}/${len}"
+            ;;
+    esac
+}
+
+rollback_timeout_default() {
+    local t
+    t=$(uci -q get uglymesh.main.rollback_timeout)
+    echo "${t:-$UGLYMESH_DEFAULT_ROLLBACK_TIMEOUT}"
+}
+
+# Start the rollback timer outside this session, so it survives the SSH
+# connection dropping when the network restarts.
+arm_rollback_timer() {
+    if [ -x /etc/init.d/uglymesh ] && ubus list service >/dev/null 2>&1; then
+        /etc/init.d/uglymesh enable 2>/dev/null
+        /etc/init.d/uglymesh start 2>/dev/null && return 0
+    fi
+    if command -v setsid >/dev/null 2>&1; then
+        setsid /usr/sbin/uglymesh rollback --wait </dev/null >/dev/null 2>&1 &
+    else
+        ( trap '' HUP INT; exec /usr/sbin/uglymesh rollback --wait ) </dev/null >/dev/null 2>&1 &
+    fi
+}
+
+# Roll back now. Whoever renames the pending marker first (this or a
+# concurrent confirm) wins.
+do_rollback() {
+    local why="$1"
+    if ! mv "$UGLYMESH_ROLLBACK_DIR/pending" "$UGLYMESH_ROLLBACK_DIR/rolling-back" 2>/dev/null; then
+        echo "Nothing to roll back (no unconfirmed join/apply)."
+        return 1
+    fi
+    log_warn "Rolling back the last UglyMesh apply (${why})"
+    echo "Rolling back to the configuration before the last join/apply (${why})."
+    rollback_restore_files
+    rollback_clear
+    ensure_runtime_files
+    restart_mesh_services
+    log_info "Rollback complete"
+    echo "Rollback complete."
+    return 0
+}
+
+cmd_confirm() {
+    if ! mv "$UGLYMESH_ROLLBACK_DIR/pending" "$UGLYMESH_ROLLBACK_DIR/confirmed" 2>/dev/null; then
+        echo "Nothing to confirm (no unconfirmed join/apply)."
+        return 1
+    fi
+    rollback_clear
+    log_info "Configuration confirmed"
+    echo "Configuration confirmed; rollback cancelled."
+    return 0
+}
+
+cmd_rollback() {
+    if [ "$1" = "--wait" ]; then
+        # Timer: runs detached (procd instance or setsid) until the deadline
+        trap '' HUP INT PIPE
+        local deadline
+        while rollback_pending; do
+            deadline=$(cat "$UGLYMESH_ROLLBACK_DIR/pending" 2>/dev/null)
+            [ -n "$deadline" ] && [ "$(date +%s)" -ge "$deadline" ] && break
+            sleep 1
+        done
+        rollback_pending || return 0
+        do_rollback "not confirmed in time"
+        return $?
+    fi
+    do_rollback "requested"
+}
+
+# Snapshot, write the uglymesh config ($1 = function, may be empty),
+# reconcile, arm the rollback timer, restart services, then ask for a
+# confirmation. $2 = rollback timeout in seconds (0 = no rollback).
+apply_with_rollback() {
+    local write_fn="$1" timeout="$2"
+
+    if rollback_pending; then
+        echo "Error: an earlier join/apply is still unconfirmed. Run 'uglymesh confirm' or 'uglymesh rollback' first."
+        return 1
+    fi
+
+    rollback_snapshot || { echo "Error: could not snapshot configs to ${UGLYMESH_ROLLBACK_DIR}."; return 1; }
+
+    [ -n "$write_fn" ] && $write_fn
+
+    if ! /usr/libexec/uglymesh/uci_reconcile.sh apply; then
+        echo "Error: UCI reconciliation failed; restoring the previous configs."
+        rollback_restore_files
+        rollback_clear
+        return 1
+    fi
+
+    if [ "$timeout" -gt 0 ]; then
+        rollback_mark_pending "$timeout"
+        arm_rollback_timer
+    else
+        rollback_clear
+    fi
+
+    # Finish the restarts even if our SSH session drops meanwhile
+    trap '' HUP PIPE
+    ensure_runtime_files
+    restart_mesh_services
+    return 0
+}
+
+# After a successful apply: ask on a terminal, otherwise explain.
+confirm_or_explain() {
+    local timeout="$1" ans
+    [ "$timeout" -gt 0 ] || return 0
+    if [ -t 0 ] && [ -t 1 ]; then
+        printf "\nStill connected? Type 'yes' within %ss to keep this configuration\n(anything else rolls back now): " "$timeout"
+        if read -t "$timeout" ans; then
+            case "$ans" in
+                y|Y|yes|YES|Yes) cmd_confirm ;;
+                *) do_rollback "declined" ;;
+            esac
+        else
+            echo ""
+            echo "No answer; the previous configuration will be restored."
+        fi
+    else
+        echo ""
+        echo "Rollback armed: run 'uglymesh confirm' within ${timeout}s (e.g. from a new"
+        echo "SSH session, to prove the node is still reachable) or the previous"
+        echo "configuration is restored automatically."
+    fi
+}
+
+parse_timeout() {
+    echo "$1" | grep -qE '^[0-9]+$' || { echo "Error: --timeout needs a number of seconds." >&2; exit 1; }
+    echo "$1"
+}
+
+cmd_apply() {
+    local TIMEOUT
+    TIMEOUT=$(rollback_timeout_default)
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --timeout) TIMEOUT=$(parse_timeout "$2") || exit 1; shift 2 ;;
+            --no-rollback) TIMEOUT=0; shift ;;
+            *) echo "Error: Unknown option $1"; show_usage; exit 1 ;;
+        esac
+    done
+    if [ "$(uci -q get uglymesh.main.joined)" != "1" ]; then
+        echo "Error: node has not joined; use 'uglymesh join'."
+        exit 1
+    fi
+    apply_with_rollback "" "$TIMEOUT" || exit 1
+    echo "Applied /etc/config/uglymesh."
+    confirm_or_explain "$TIMEOUT"
+    exit 0
 }
 
 cmd_join() {
-    local DOMAIN=""
-    local MESH_ID=""
-    local MESH_KEY=""
-    local CHAN_2G=""
-    local CHAN_5G=""
-    local NODE_ID=""
+    local DOMAIN MESH_ID MESH_KEY CHAN_2G CHAN_5G NODE_ID=""
+    local IPV4_ARG="" RENUMBER=0 COUNTRY HT_2G HT_5G UPSTREAM="" UPSTREAM_SET=0
+    local TIMEOUT
+    DOMAIN=$(uci -q get uglymesh.main.base_domain)
+    MESH_ID=$(uci -q get uglymesh.main.mesh_id)
+    MESH_KEY=$(uci -q get uglymesh.main.mesh_key)
+    CHAN_2G=$(uci -q get uglymesh.radio24.channel)
+    CHAN_5G=$(uci -q get uglymesh.radio5.channel)
+    COUNTRY=$(uci -q get uglymesh.main.country)
+    HT_2G=$(uci -q get uglymesh.radio24.htmode)
+    HT_5G=$(uci -q get uglymesh.radio5.htmode)
+    TIMEOUT=$(rollback_timeout_default)
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -45,34 +261,37 @@ cmd_join() {
             --2g-channel) CHAN_2G="$2"; shift 2 ;;
             --5g-channel) CHAN_5G="$2"; shift 2 ;;
             --id|--node-id|--node_id) NODE_ID="$2"; shift 2 ;;
+            --ipv4-lan) IPV4_ARG="$2"; shift 2 ;;
+            --renumber) RENUMBER=1; shift ;;
+            --country) COUNTRY="$2"; shift 2 ;;
+            --2g-htmode) HT_2G="$2"; shift 2 ;;
+            --5g-htmode) HT_5G="$2"; shift 2 ;;
+            --upstream-dns) UPSTREAM="$UPSTREAM $2"; UPSTREAM_SET=1; shift 2 ;;
+            --timeout) TIMEOUT=$(parse_timeout "$2") || exit 1; shift 2 ;;
+            --no-rollback) TIMEOUT=0; shift ;;
             *) echo "Error: Unknown option $1"; show_usage; exit 1 ;;
         esac
     done
 
-    # Fallback to system hostname if --id not specified
-    if [ -z "$NODE_ID" ]; then
-        NODE_ID=$(get_system_hostname)
-    fi
+    [ -n "$NODE_ID" ] || NODE_ID=$(resolve_node_id)
 
     # Validate inputs
     if [ -z "$DOMAIN" ] || [ -z "$MESH_ID" ] || [ -z "$MESH_KEY" ] || [ -z "$CHAN_2G" ] || [ -z "$CHAN_5G" ]; then
         echo "Error: Missing mandatory arguments for join."
-        echo "Required: --domain, --mesh-id, --mesh-key, --2g-channel, --5g-channel"
+        echo "Required (unless already configured): --domain, --mesh-id, --mesh-key, --2g-channel, --5g-channel"
         exit 1
     fi
-
-    if ! validate_domain "$DOMAIN"; then
-        echo "Error: Invalid base domain syntax '$DOMAIN'."
-        exit 1
-    fi
-
-    if ! validate_node_id "$NODE_ID"; then
-        echo "Error: Invalid node ID syntax '$NODE_ID'."
-        exit 1
-    fi
-
+    validate_domain "$DOMAIN" || { echo "Error: Invalid base domain syntax '$DOMAIN'."; exit 1; }
+    validate_node_id "$NODE_ID" || { echo "Error: Invalid node ID syntax '$NODE_ID'."; exit 1; }
     if ! validate_channel "$CHAN_2G" || ! validate_channel "$CHAN_5G"; then
         echo "Error: Wi-Fi channels must be valid positive integers."
+        exit 1
+    fi
+    [ -z "$COUNTRY" ] || validate_country "$COUNTRY" || { echo "Error: Invalid country '$COUNTRY' (e.g. US)."; exit 1; }
+    [ -z "$HT_2G" ] || validate_htmode "$HT_2G" || { echo "Error: Invalid 2.4 GHz htmode '$HT_2G'."; exit 1; }
+    [ -z "$HT_5G" ] || validate_htmode "$HT_5G" || { echo "Error: Invalid 5 GHz htmode '$HT_5G'."; exit 1; }
+    if [ -n "$IPV4_ARG" ] && [ "$RENUMBER" = "1" ]; then
+        echo "Error: --ipv4-lan and --renumber are mutually exclusive."
         exit 1
     fi
 
@@ -84,59 +303,72 @@ cmd_join() {
         exit 1
     fi
 
-    # Perform IPv4 LAN derivation & collision check
-    log_info "Deriving deterministic IPv4 LAN /26 from ULA ${ULA}"
-    local DERIVE_OUT
-    DERIVE_OUT=$(/usr/libexec/uglymesh/ip4_derive.uc "$ULA")
-    local DERIVE_RET=$?
-    if [ $DERIVE_RET -ne 0 ] || [ -z "$DERIVE_OUT" ]; then
-        echo "$DERIVE_OUT"
-        log_err "IPv4 LAN derivation failed."
-        exit 2
+    # IPv4 LAN: explicit > already configured > hand-set LAN > derived from ULA
+    local IPV4_LAN="" EXISTING_LAN CUR_LAN
+    EXISTING_LAN=$(uci -q get uglymesh.main.ipv4_lan)
+    if [ -n "$IPV4_ARG" ]; then
+        ipv4_parse_cidr "$IPV4_ARG" >/dev/null || { echo "Error: Invalid --ipv4-lan '$IPV4_ARG' (a.b.c.d/len, len 8-30)."; exit 1; }
+        IPV4_LAN="$IPV4_ARG"
+        log_info "Using IPv4 LAN ${IPV4_LAN} given with --ipv4-lan"
+    elif [ -n "$EXISTING_LAN" ] && [ "$RENUMBER" = "0" ]; then
+        IPV4_LAN="$EXISTING_LAN"
+        log_info "Keeping configured IPv4 LAN ${IPV4_LAN}"
+    else
+        CUR_LAN=$(current_lan_cidr)
+        if [ "$RENUMBER" = "0" ] && [ -n "$CUR_LAN" ] && [ "${CUR_LAN%/*}" != "192.168.1.1" ] \
+            && ipv4_parse_cidr "$CUR_LAN" >/dev/null; then
+            # A LAN that is not OpenWrt's default was set by hand: keep it
+            IPV4_LAN="$CUR_LAN"
+            echo "Keeping the hand-set LAN ${CUR_LAN} (pass --renumber to derive a /26 from the ULA)."
+        else
+            log_info "Deriving deterministic IPv4 LAN /26 from ULA ${ULA}"
+            local DERIVE_OUT DERIVE_RET
+            DERIVE_OUT=$(/usr/libexec/uglymesh/ip4_derive.uc "$ULA")
+            DERIVE_RET=$?
+            if [ $DERIVE_RET -ne 0 ] || [ -z "$DERIVE_OUT" ]; then
+                echo "$DERIVE_OUT"
+                log_err "IPv4 LAN derivation failed."
+                exit 2
+            fi
+            IPV4_LAN=$(echo "$DERIVE_OUT" | awk '{print $1}')
+        fi
     fi
 
-    local IPV4_LAN
-    IPV4_LAN=$(echo "$DERIVE_OUT" | awk '{print $1}')
-    local ROUTER_IP
-    ROUTER_IP=$(echo "$DERIVE_OUT" | awk '{print $2}')
+    local LAN_INFO ROUTER_IP
+    LAN_INFO=$(ipv4_parse_cidr "$IPV4_LAN") || { echo "Error: Invalid IPv4 LAN '$IPV4_LAN'."; exit 1; }
+    ROUTER_IP=$(echo "$LAN_INFO" | cut -d' ' -f2)
 
-    log_info "IPv4 LAN derived successfully: ${IPV4_LAN} (Router IP: ${ROUTER_IP})"
+    write_join_config() {
+        uci set uglymesh.main.joined='1'
+        uci set uglymesh.main.base_domain="$DOMAIN"
+        uci set uglymesh.main.node_id="$NODE_ID"
+        uci set uglymesh.main.mesh_id="$MESH_ID"
+        uci set uglymesh.main.mesh_key="$MESH_KEY"
+        uci set uglymesh.main.ula_prefix="$ULA"
+        uci set uglymesh.main.ipv4_lan="$IPV4_LAN"
+        if [ -n "$COUNTRY" ]; then uci set uglymesh.main.country="$COUNTRY"; fi
+        if [ "$UPSTREAM_SET" = "1" ]; then
+            local s
+            uci -q delete uglymesh.main.upstream_dns
+            for s in $UPSTREAM; do uci add_list uglymesh.main.upstream_dns="$s"; done
+        fi
 
-    # Write persistent UglyMesh UCI intent
-    uci set uglymesh.main.joined='1'
-    uci set uglymesh.main.base_domain="$DOMAIN"
-    uci set uglymesh.main.node_id="$NODE_ID"
-    uci set uglymesh.main.mesh_id="$MESH_ID"
-    uci set uglymesh.main.mesh_key="$MESH_KEY"
-    uci set uglymesh.main.ula_prefix="$ULA"
-    uci set uglymesh.main.ipv4_lan="$IPV4_LAN"
+        uci set uglymesh.radio24=radio
+        uci set uglymesh.radio24.band='2g'
+        uci set uglymesh.radio24.mesh_id="$MESH_ID"
+        uci set uglymesh.radio24.channel="$CHAN_2G"
+        if [ -n "$HT_2G" ]; then uci set uglymesh.radio24.htmode="$HT_2G"; fi
 
-    uci set uglymesh.radio24.band='2g'
-    uci set uglymesh.radio24.mesh_id="$MESH_ID"
-    uci set uglymesh.radio24.channel="$CHAN_2G"
+        uci set uglymesh.radio5=radio
+        uci set uglymesh.radio5.band='5g'
+        uci set uglymesh.radio5.mesh_id="$MESH_ID"
+        uci set uglymesh.radio5.channel="$CHAN_5G"
+        if [ -n "$HT_5G" ]; then uci set uglymesh.radio5.htmode="$HT_5G"; fi
 
-    uci set uglymesh.radio5.band='5g'
-    uci set uglymesh.radio5.mesh_id="$MESH_ID"
-    uci set uglymesh.radio5.channel="$CHAN_5G"
+        uci commit uglymesh
+    }
 
-    uci commit uglymesh
-
-    # Apply UCI changes to OpenWrt subsystems
-    /usr/libexec/uglymesh/uci_reconcile.sh apply
-    if [ $? -ne 0 ]; then
-        echo "Error: UCI reconciliation failed."
-        exit 1
-    fi
-
-    # Restart affected services
-    log_info "Restarting OpenWrt networking and Babel services"
-    /etc/init.d/network reload 2>/dev/null || /etc/init.d/network restart 2>/dev/null
-    /etc/init.d/dnsmasq restart 2>/dev/null
-    /etc/init.d/babeld restart 2>/dev/null
-    /etc/init.d/firewall restart 2>/dev/null
-
-    /etc/init.d/babeldns enable 2>/dev/null
-    /etc/init.d/babeldns restart 2>/dev/null
+    apply_with_rollback write_join_config "$TIMEOUT" || exit 1
 
     log_info "Node ${NODE_ID}.${DOMAIN} successfully joined UglyMesh MANET."
     echo "Successfully joined UglyMesh MANET."
@@ -144,12 +376,13 @@ cmd_join() {
     echo "  Domain:      ${NODE_ID}.${DOMAIN}"
     echo "  IPv6 ULA:    ${ULA}"
     echo "  IPv4 LAN:    ${IPV4_LAN} (Router: ${ROUTER_IP})"
+    confirm_or_explain "$TIMEOUT"
     exit 0
 }
 
 cmd_leave() {
     log_info "Disconnecting device from UglyMesh radio MANET"
-    
+
     /etc/init.d/babeldns stop 2>/dev/null
     /etc/init.d/babeldns disable 2>/dev/null
 
@@ -197,7 +430,22 @@ cmd_status() {
     echo "  domain / auth zone:    ${FULL_DOMAIN}"
     echo "  ULA /48:               ${ULA:-(none)}"
     echo "  IPv6 LAN prefix:       ${IPV6_LAN:-(none)}"
-    echo "  IPv4 LAN /26:          ${IPV4_LAN:-(none)}"
+    local LAN_INFO LAN_LABEL="IPv4 LAN:             " LAN_VALUE="${IPV4_LAN:-(none)}"
+    if LAN_INFO=$(ipv4_parse_cidr "$IPV4_LAN"); then
+        LAN_LABEL=$(printf '%-22s' "IPv4 LAN /$(echo "$LAN_INFO" | cut -d' ' -f3):")
+        LAN_VALUE="$(echo "$LAN_INFO" | cut -d' ' -f1) (router $(echo "$LAN_INFO" | cut -d' ' -f2))"
+    fi
+    echo "  ${LAN_LABEL} ${LAN_VALUE}"
+    local UPSTREAM
+    UPSTREAM=$(uci -q get uglymesh.main.upstream_dns)
+    [ -n "$UPSTREAM" ] && echo "  upstream DNS:          ${UPSTREAM}"
+    if rollback_pending; then
+        local DEADLINE LEFT
+        DEADLINE=$(cat "$UGLYMESH_ROLLBACK_DIR/pending" 2>/dev/null)
+        LEFT=$(( ${DEADLINE:-0} - $(date +%s) ))
+        [ "$LEFT" -lt 0 ] && LEFT=0
+        echo "  rollback:              PENDING, reverts in ${LEFT}s unless 'uglymesh confirm'"
+    fi
     echo ""
 
     # Radios status
@@ -299,11 +547,13 @@ cmd_status() {
 
     echo "  5 GHz interface (${RADIO_5G}, ${DEV_5G}):"
     echo "    channel:             ${CHAN_5G:-(unknown)}"
+    echo "    htmode / country:    $(uci -q get wireless.${RADIO_5G}.htmode || echo "(default)") / $(uci -q get wireless.${RADIO_5G}.country || echo "(default)")"
     echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
     echo "    peer count:          ${PEERS_5G}"
     get_batman_neighbors "batmesh"
     echo "  2.4 GHz interface (${RADIO_2G}, ${DEV_2G}):"
     echo "    channel:             ${CHAN_2G:-(unknown)}"
+    echo "    htmode / country:    $(uci -q get wireless.${RADIO_2G}.htmode || echo "(default)") / $(uci -q get wireless.${RADIO_2G}.country || echo "(default)")"
     echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
     echo "    peer count:          ${PEERS_2G}"
     get_batman_neighbors "batmesh2"
@@ -408,8 +658,10 @@ cmd_status() {
     echo "  babeldns running:      ${BABELDNS_RUNNING}"
 
     echo "  discovered remote zones:"
-    if [ -f /tmp/uglymesh/babeldns.conf ] && grep -q '^server=' /tmp/uglymesh/babeldns.conf 2>/dev/null; then
-        grep '^server=' /tmp/uglymesh/babeldns.conf | while read -r line; do
+    local ZONES_FILE="$UGLYMESH_SERVERS_FILE"
+    [ "$(uci -q get dhcp.@dnsmasq[0].serversfile)" = "$UGLYMESH_SERVERS_FILE" ] || ZONES_FILE="${UGLYMESH_RUN_DIR}/babeldns.conf"
+    if [ -f "$ZONES_FILE" ] && grep -q '^server=' "$ZONES_FILE" 2>/dev/null; then
+        grep '^server=' "$ZONES_FILE" | while read -r line; do
             z=$(echo "$line" | cut -d'/' -f2)
             s=$(echo "$line" | cut -d'/' -f3)
             echo "    - zone: ${z} -> DNS: ${s}"
@@ -455,6 +707,19 @@ case "$1" in
     join)
         shift
         cmd_join "$@"
+        ;;
+    apply)
+        shift
+        cmd_apply "$@"
+        ;;
+    confirm)
+        cmd_confirm
+        exit $?
+        ;;
+    rollback)
+        shift
+        cmd_rollback "$@"
+        exit $?
         ;;
     leave)
         cmd_leave

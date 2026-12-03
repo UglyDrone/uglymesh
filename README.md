@@ -17,7 +17,7 @@ IPv6 Link-Local transit addresses
        ↓
 Babel Routing Daemon (Babeld)
        ↓
-IPv4 LAN /26 + IPv6 ULA /64 routed prefixes
+IPv4 LAN (/26 derived, or set) + IPv6 ULA /64 routed prefixes
        ↓
 BabelDNS Service & local dnsmasq
        ↓
@@ -25,10 +25,11 @@ Ordinary IP Applications
 ```
 
 ### Core Architectural Principles
-* **UCI as Single Source of Truth**: All persistent configuration resides in `/etc/config/uglymesh`. Native OpenWrt packages (`/etc/config/network`, `/etc/config/wireless`, `/etc/config/babeld`, `/etc/config/dhcp`, `/etc/config/firewall`, `/etc/config/system`) are reconciled cleanly.
+* **UCI as Single Source of Truth**: All persistent configuration resides in `/etc/config/uglymesh`. Native OpenWrt packages (`/etc/config/network`, `/etc/config/wireless`, `/etc/config/babeld`, `/etc/config/dhcp`, `/etc/config/firewall`, `/etc/config/system`) are reconciled cleanly: only the entries UglyMesh owns are added, changed or removed, so local additions survive a re-apply (see [Owned entries](#owned-entries)).
 * **IPv6 Transit**: MANET transit uses standard IPv6 link-local addresses (`fe80::...`). No IPv4 transit addresses (such as `10.10.10.0/24`) are assigned to transit interfaces.
-* **Deterministic IPv4 Derivation**: A unique IPv4 `/26` subnet is deterministically derived from the node's OpenWrt ULA `/48` using a SHA-256 hash modulo 262,144 (providing 262,144 possible subnets in `10.0.0.0/8`).
-* **BabelDNS Federation**: Procd-managed service (`babeldns`) monitors kernel IPv6 route updates (`ip -6 monitor route`), queries Babeld for active remote IPv6 LAN `/64` prefixes, performs reverse DNS (PTR probe) against remote DNS servers (`prefix::1`), validates the zone, and dynamically updates dnsmasq (`/tmp/uglymesh/babeldns.conf`).
+* **Deterministic IPv4 Derivation**: On first join, a unique IPv4 `/26` subnet is deterministically derived from the node's OpenWrt ULA `/48` using a SHA-256 hash modulo 262,144 (providing 262,144 possible subnets in `10.0.0.0/8`). Once `ipv4_lan` is set it is never changed by `join` unless you pass `--renumber`; infrastructure nodes (e.g. a GCS router) can use any LAN with `--ipv4-lan`.
+* **BabelDNS Federation**: Procd-managed service (`babeldns`) reads the remote IPv6 LAN `/64` prefixes from Babeld, asks each new prefix's DNS server (`prefix::1`) for its PTR name, validates the zone, and writes `server=/<zone>/<ip>` lines to a dnsmasq servers-file (`/tmp/uglymesh/babeldns.servers`). Prefix→zone results are cached, so only new prefixes are probed (failures retried with backoff, known zones re-checked every 10 min). Kernel route events (`ip -6 monitor route`) only mark the state dirty; it reconciles at most every `dns_interval` seconds (default 5) and dnsmasq re-reads the file on SIGHUP instead of being restarted.
+* **Apply with rollback**: `join` and `apply` snapshot the configs they touch and restore them automatically unless `uglymesh confirm` runs within the timeout (default 120 s), like LuCI's apply/rollback. Most nodes are only reachable over the mesh, so a bad apply would otherwise mean a site visit.
 
 ---
 
@@ -68,12 +69,103 @@ uglymesh join --domain <base-domain> \
               --mesh-key <key> \
               --2g-channel <channel> \
               --5g-channel <channel> \
-              [--id <node-id>]
+              [--id <node-id>] \
+              [--ipv4-lan <cidr> | --renumber] \
+              [--country <CC>] [--2g-htmode <mode>] [--5g-htmode <mode>] \
+              [--upstream-dns <ip>]... \
+              [--timeout <seconds> | --no-rollback]
 
+uglymesh apply [--timeout <seconds> | --no-rollback]
+uglymesh confirm
+uglymesh rollback
 uglymesh leave
 uglymesh status
 uglymesh --help
 ```
+
+| Command | What it does |
+|---|---|
+| `join` | Writes `/etc/config/uglymesh` from the options and applies it. Every option defaults to the value already configured, so re-running `uglymesh join` with no options re-applies the current config. |
+| `apply` | Applies `/etc/config/uglymesh` after you edited it with `uci` (e.g. `upstream_dns`, `country`, `ipv4_lan`). |
+| `confirm` | Keeps the configuration of the last `join`/`apply`. |
+| `rollback` | Restores the configuration from before the last unconfirmed `join`/`apply` now. |
+| `leave` | Disables the mesh radios; LAN identity is kept. |
+| `status` | Node, radio, Babel, DNS and client status. |
+
+### `join` options
+
+| Option | Meaning |
+|---|---|
+| `--domain` | Base MANET domain, e.g. `manet`. |
+| `--mesh-id`, `--mesh-key` | 802.11s mesh name and SAE key. |
+| `--2g-channel`, `--5g-channel` | Mesh channels. |
+| `--id <node-id>` | Node ID, also the hostname. Default: the configured `node_id`, else a hand-set hostname, else `maneta-<last 4 hex digits of the label MAC>` (the MAC on the sticker, from `/etc/board.json`; falls back to `br-lan`/`eth0`). Stock OpenWrt's hostname `OpenWrt` is never used, as it collides. |
+| `--ipv4-lan <cidr>` | Use this IPv4 LAN instead of a derived one. Network form (`10.1.2.64/26`) puts the router on the first address; host form (`192.168.2.1/24`) gives the router address. Prefix length 8–30. |
+| `--renumber` | Re-derive the `/26` from the ULA even though `ipv4_lan` is set. **Changes the LAN addresses.** |
+| `--country <CC>` | Wi-Fi regulatory country for both radios. |
+| `--2g-htmode`, `--5g-htmode` | Radio `htmode`, e.g. `HE20`, `HE40`, `HE80`. |
+| `--upstream-dns <ip>` | Upstream DNS server for public names, repeatable (`IP`, `IP#port` or `/domain/IP`). For nodes without a WAN; replaces the configured list. |
+| `--timeout <s>` | Rollback timeout (default `rollback_timeout`, 120 s). |
+| `--no-rollback` | Apply without the rollback safety net. |
+
+### How the IPv4 LAN is chosen
+
+`join` picks the first of:
+
+1. `--ipv4-lan <cidr>`;
+2. `uglymesh.main.ipv4_lan`, if already set (unless `--renumber`);
+3. the current `network.lan` address, if it is not OpenWrt's default `192.168.1.1` (a hand-set LAN is kept, not renumbered);
+4. a `/26` derived from the ULA (with a Babel collision check).
+
+`network.lan.ipaddr` and the Babel redistribute filter use the prefix length of `ipv4_lan`, so a `/24` stays a `/24`.
+
+### Apply and rollback
+
+```text
+root@maneta-cccd:~# uglymesh apply
+Applied /etc/config/uglymesh.
+
+Rollback armed: run 'uglymesh confirm' within 120s (e.g. from a new
+SSH session, to prove the node is still reachable) or the previous
+configuration is restored automatically.
+```
+
+* Before changing anything, `join`/`apply` copy `uglymesh`, `system`, `wireless`, `network`, `babeld`, `dhcp` and `firewall` from `/etc/config` to `/etc/uglymesh/rollback/`.
+* The rollback timer runs as a procd instance of `/etc/init.d/uglymesh`, so it survives the SSH session dropping when the network restarts.
+* On a terminal, `join`/`apply` ask you to type `yes` after the restart: if you can still type, the node is still reachable. Over a non-interactive SSH command, confirm from a second connection: `ssh node uglymesh confirm`.
+* Without a confirmation the snapshot is restored and the services restarted. If the node reboots before confirming, `/etc/init.d/uglymesh` restores the snapshot at boot, before networking starts.
+* If reconciling fails part-way, the snapshot is restored immediately.
+* While a join/apply is unconfirmed, `uglymesh status` shows `rollback: PENDING` and further `join`/`apply` are refused.
+* `--timeout 0`, `--no-rollback` or `option rollback_timeout '0'` disable it.
+
+### Infrastructure node example (GCS router)
+
+A router whose LAN must stay as it is (here `192.168.2.0/24`, router `192.168.2.1`), forwarding public names to its own upstreams:
+
+```bash
+uglymesh join --id maneta-002 --ipv4-lan 192.168.2.1/24 \
+    --domain manet --mesh-id uglymesh --mesh-key 'secretpassphrase' \
+    --2g-channel 1 --5g-channel 165 --country US
+# from a second SSH session within 120 s:
+uglymesh confirm
+```
+
+A node without a WAN that resolves public names through the GCS router over the mesh:
+
+```bash
+uci add_list uglymesh.main.upstream_dns='192.168.2.1'
+uci commit uglymesh
+uglymesh apply        # then: uglymesh confirm
+```
+
+### Upgrading a node that runs older UglyMesh scripts
+
+Older versions always re-derived `ipv4_lan`, hardcoded `/26`, replaced `/etc/config/babeld` wholesale and deleted all dnsmasq `rebind_domain` entries. After copying in the new files:
+
+1. Check `uci get uglymesh.main.ipv4_lan` against the LAN you want to keep. If it differs (a hand-set LAN), set it first: `uci set uglymesh.main.ipv4_lan='192.168.2.1/24'; uci commit uglymesh`.
+2. Run `uglymesh apply` and confirm from a second session. It adopts the babeld sections the old version wrote (renamed to `uglymesh_*`, no duplicates), keeps other babeld sections and dnsmasq entries, removes the old `confdir`/`conf_file` pointing at `/tmp/uglymesh`, and switches dnsmasq to the servers-file.
+3. Until then, the new `babeldns` keeps working with the old dnsmasq config (it writes `/tmp/uglymesh/babeldns.conf` and restarts dnsmasq on changes, as before) and logs a reminder to run `uglymesh apply`.
+
 
 ---
 
@@ -97,6 +189,10 @@ Successfully joined UglyMesh MANET.
   Domain:      maneta-002.manet
   IPv6 ULA:    fdd1:e616:cb3a::/48
   IPv4 LAN:    10.137.42.64/26 (Router: 10.137.42.65)
+
+Still connected? Type 'yes' within 120s to keep this configuration
+(anything else rolls back now): yes
+Configuration confirmed; rollback cancelled.
 ```
 
 ---
@@ -115,11 +211,12 @@ UglyMesh
   domain / auth zone:    maneta-002.manet
   ULA /48:               fdd1:e616:cb3a::/48
   IPv6 LAN prefix:       fdd1:e616:cb3a:60::/64
-  IPv4 LAN /26:          10.137.42.64/26
+  IPv4 LAN /26:          10.137.42.64/26 (router 10.137.42.65)
 
 Radios
   5 GHz interface (radio1, phy1-mesh0):
     channel:             149
+    htmode / country:    HE80 / US
     mesh status:         joined
     peer count:          2
     batman neighbors:
@@ -127,6 +224,7 @@ Radios
       - 96:83:c4:6d:14:56 (speed: 250.6 Mbit/s, last seen: 0.020s)
   2.4 GHz interface (radio0, phy0-mesh0):
     channel:             6
+    htmode / country:    HE20 / US
     mesh status:         joined
     peer count:          1
     batman neighbors:
@@ -184,16 +282,61 @@ config core 'main'
 	option mesh_key 'secretpassphrase'
 	option ula_prefix 'fdd1:e616:cb3a::/48'
 	option ipv4_lan '10.137.42.64/26'
+	option country 'US'
+	list upstream_dns '192.168.2.1'
+	option rollback_timeout '120'
 
 config radio 'radio24'
 	option band '2g'
 	option mesh_id 'uglymesh'
 	option channel '6'
+	option htmode 'HE20'
 
 config radio 'radio5'
 	option band '5g'
 	option mesh_id 'uglymesh'
 	option channel '149'
+	option htmode 'HE80'
+
+config owned 'owned'
+	option lan_ipaddr '10.137.42.65/26'
+	list rebind_domain 'manet'
+	list rebind_domain '/manet/'
+	list rebind_domain 'maneta-002.manet'
+	list rebind_domain '/maneta-002.manet/'
+	list dns_server '192.168.2.1'
 ```
 
+| Option | Section | Meaning |
+|---|---|---|
+| `ipv4_lan` | `main` | LAN in CIDR form; network form (router = first address) or host form (router address as given). |
+| `country` | `main` | Wi-Fi country for both radios; unset = leave `wireless` as is. |
+| `upstream_dns` | `main` | List; each becomes a dnsmasq `server=` (IP, `IP#port` or `/domain/IP`). |
+| `rollback_timeout` | `main` | Seconds to confirm a join/apply (default 120, `0` = no rollback). |
+| `dns_interval` | `main` | BabelDNS: minimum seconds between reconciles (default 5). |
+| `dns_refresh` | `main` | BabelDNS: seconds before a known zone is re-checked (default 600). |
+| `channel`, `htmode` | `radio24`, `radio5` | Per-band channel and `htmode`; unset `htmode` = leave as is. |
+| `owned` | `owned` | Written by UglyMesh: what it added to other configs, so it can remove exactly that later. Don't edit. |
+
 *Note: Sensitive values such as `mesh_key` are stored securely in `/etc/config/uglymesh` and sanitized automatically from all status commands and system logs.*
+
+### Owned entries
+
+UglyMesh only manages these entries in the other configs; everything else is left alone:
+
+* `network`: `lan` proto/`ip6assign`/`ip6hint`, the LAN router address (other addresses in `lan.ipaddr` are kept), and the `mesh`, `mesh2`, `batmesh`, `batmesh2`, `meshif`, `meshif2` interfaces.
+* `wireless`: the mesh `wifi-iface` per band, and `channel`, `htmode`, `country`, `disabled` on the two radios.
+* `babeld`: sections named `uglymesh_*` (two interfaces and four redistribute filters) plus `local_port`/`ubus_bindings` on the first `general` section. Other sections are kept and ordered before UglyMesh's final "deny other local routes" filter, so a local `redistribute` filter (e.g. for a hand-set LAN or a WAN default route) takes effect.
+* `dhcp`: the dnsmasq `local`, `domain`, `expandhosts`, `localservice`, `rebind_protection`, `serversfile` options, the mesh `rebind_domain` entries and the `upstream_dns` `server` entries (others, like a hand-set `/gcs.uglydrone.com/` rebind exception, are kept); `lan` RA/DHCP modes.
+* `firewall`: the `mesh` zone (its members are added, not replaced), the lan↔mesh and mesh→wan forwardings, and the `Allow-Mesh-All` rule.
+* `system`: the hostname.
+
+## 6. Tests
+
+The scripts are tested in an OpenWrt 25.12 rootfs container with the real `uci`, `ucode` and busybox; service restarts are stubbed:
+
+```bash
+tests/run-in-docker.sh
+```
+
+`tests/run.sh` covers IPv4 parsing, node IDs, join/apply/renumber, owned entries and legacy migration, upstream DNS, radios, rollback (confirm, timeout, explicit, failed reconcile, reboot) and a BabelDNS daemon smoke test; `tests/babeldns_test.uc` covers the BabelDNS cache, probing and servers-file logic.
