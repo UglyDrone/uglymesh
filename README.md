@@ -26,7 +26,7 @@ Ordinary IP Applications
 
 ### Core Architectural Principles
 * **UCI as Single Source of Truth**: All persistent configuration resides in `/etc/config/uglymesh`. Native OpenWrt packages (`/etc/config/network`, `/etc/config/wireless`, `/etc/config/babeld`, `/etc/config/dhcp`, `/etc/config/firewall`, `/etc/config/system`) are reconciled cleanly: only the entries UglyMesh owns are added, changed or removed, so local additions survive a re-apply (see [Owned entries](#owned-entries)).
-* **One routing layer per job**: 802.11s only forms single-hop peer links (`mesh_fwding '0'`); batman-adv does multi-hop forwarding inside each band (`batmesh` on 5 GHz, `batmesh2` on 2.4 GHz); Babel routes IP between the nodes' LAN prefixes and chooses between the two bands, each of which looks like a single link to it.
+* **One routing layer per job**: 802.11s only forms single-hop peer links (`mesh_fwding '0'`); batman-adv does multi-hop forwarding inside each band (`batmesh` on 5 GHz, `batmesh2` on 2.4 GHz); Babel routes IP between the nodes' LAN prefixes and chooses between the two bands, each of which looks like a single link to it. Both are Babel `wireless` interfaces, so packet loss raises a band's cost and traffic moves to 2.4 GHz as 5 GHz fades at range (base costs: `babel_rxcost`).
 * **Reload-safe radio wiring**: each mesh `wifi-iface` is attached to its batman-adv hard interface (`network 'meshif'` on 5 GHz, `'meshif2'` on 2.4 GHz), and the `batadv_hardif` interfaces name no device, the standard OpenWrt way. netifd then re-adds a radio to batman-adv whenever the Wi-Fi interface is recreated. (Earlier versions put the radios in `mesh` / `lan mesh` and named the device in the hardif; after any `network reload` that touched the radios, batman-adv lost both radios and the 2.4 GHz one landed in `br-lan`, until a reboot.)
 * **IPv6 Transit**: MANET transit uses standard IPv6 link-local addresses (`fe80::...`). No IPv4 transit addresses (such as `10.10.10.0/24`) are assigned to transit interfaces.
 * **Deterministic IPv4 Derivation**: On first join, a unique IPv4 `/26` subnet is deterministically derived from the node's OpenWrt ULA `/48` using a SHA-256 hash modulo 262,144 (providing 262,144 possible subnets in `10.0.0.0/8`). Once `ipv4_lan` is set it is never changed by `join` unless you pass `--renumber`; infrastructure nodes (e.g. a GCS router) can use any LAN with `--ipv4-lan`.
@@ -74,6 +74,7 @@ uglymesh join --domain <base-domain> \
               [--id <node-id>] \
               [--ipv4-lan <cidr> | --renumber] \
               [--country <CC>] [--2g-htmode <mode>] [--5g-htmode <mode>] \
+              [--distance <metres>] \
               [--upstream-dns <ip>]... \
               [--timeout <seconds> | --no-rollback]
 
@@ -105,7 +106,8 @@ uglymesh --help
 | `--ipv4-lan <cidr>` | Use this IPv4 LAN instead of a derived one. Network form (`10.1.2.64/26`) puts the router on the first address; host form (`192.168.2.1/24`) gives the router address. Prefix length 8–30. |
 | `--renumber` | Re-derive the `/26` from the ULA even though `ipv4_lan` is set. **Changes the LAN addresses.** |
 | `--country <CC>` | Wi-Fi regulatory country for both radios. |
-| `--2g-htmode`, `--5g-htmode` | Radio `htmode`, e.g. `HE20`, `HE40`, `HE80`. |
+| `--2g-htmode`, `--5g-htmode` | Radio `htmode`, e.g. `HE20`, `HE40`, `HE80`. For range, use 20 MHz (`HE20`): each doubling of the width costs 3 dB. |
+| `--distance <m>` | Longest expected link in metres, for both radios' ACK timing (OpenWrt `distance`), e.g. `6000` for 2–3 mile air links. |
 | `--upstream-dns <ip>` | Upstream DNS server for public names, repeatable (`IP`, `IP#port` or `/domain/IP`). For nodes without a WAN; replaces the configured list. |
 | `--timeout <s>` | Rollback timeout (default `rollback_timeout`, 120 s). |
 | `--no-rollback` | Apply without the rollback safety net. |
@@ -231,6 +233,7 @@ Radios
   5 GHz interface (radio1, phy1-mesh0):
     channel:             149
     htmode / country:    HE80 / US
+    distance:            6000
     mesh status:         joined
     peer count:          2
     batman neighbors:
@@ -239,6 +242,7 @@ Radios
   2.4 GHz interface (radio0, phy0-mesh0):
     channel:             6
     htmode / country:    HE20 / US
+    distance:            6000
     mesh status:         joined
     peer count:          1
     batman neighbors:
@@ -297,6 +301,7 @@ config core 'main'
 	option ula_prefix 'fdd1:e616:cb3a::/48'
 	option ipv4_lan '10.137.42.64/26'
 	option country 'US'
+	option distance '6000'
 	list upstream_dns '192.168.2.1'
 	option rollback_timeout '120'
 
@@ -325,12 +330,14 @@ config owned 'owned'
 |---|---|---|
 | `ipv4_lan` | `main` | LAN in CIDR form; network form (router = first address) or host form (router address as given). |
 | `country` | `main` | Wi-Fi country for both radios; unset = leave `wireless` as is. |
+| `distance` | `main` | Longest expected link in metres, set as `distance` (ACK timeout and slot time) on both radios; unset = leave as is. The default timing assumes short links and fails beyond a few km; e.g. `6000` for 2–3 mile air links. Larger values cost some throughput on short links. |
 | `upstream_dns` | `main` | List; each becomes a dnsmasq `server=` (IP, `IP#port` or `/domain/IP`). |
 | `rollback_timeout` | `main` | Seconds to confirm a join/apply (default 120, `0` = no rollback). |
 | `lan_ip6hint` | `main` | `network.lan.ip6hint` (default `64`, giving `<ula>:60::/64`); `none` leaves the LAN without a hint, to keep an adopted router's IPv6 LAN prefix. |
 | `dns_interval` | `main` | BabelDNS: minimum seconds between reconciles (default 5). |
 | `dns_refresh` | `main` | BabelDNS: seconds before a known zone is re-checked (default 600). |
 | `channel`, `htmode` | `radio24`, `radio5` | Per-band channel and `htmode`; unset `htmode` = leave as is. |
+| `babel_rxcost` | `radio24`, `radio5` | Babel cost of a loss-free link on the band (default 384 for 2.4 GHz, 256 for 5 GHz). Both bands are Babel `wireless` interfaces, so packet loss raises the cost: 5 GHz is used while it is clean and traffic moves to 2.4 GHz as it degrades at range. |
 | `owned` | `owned` | Written by UglyMesh: what it added to other configs, so it can remove exactly that later. Don't edit. |
 
 *Note: Sensitive values such as `mesh_key` are stored securely in `/etc/config/uglymesh` and sanitized automatically from all status commands and system logs.*
@@ -340,7 +347,7 @@ config owned 'owned'
 UglyMesh only manages these entries in the other configs; everything else is left alone:
 
 * `network`: `lan` proto/`ip6assign`/`ip6hint`, the LAN router address (other addresses in `lan.ipaddr` are kept), and the `mesh`, `mesh2`, `batmesh`, `batmesh2`, `meshif`, `meshif2` interfaces. The `proto` of `mesh`/`mesh2` and batman-adv `gw_mode` are only set when missing.
-* `wireless`: the first mesh-mode `wifi-iface` per radio (adopted whatever its name, else `uglymesh_2g`/`uglymesh_5g` are created), and `channel`, `htmode`, `country`, `disabled` on the two radios.
+* `wireless`: the first mesh-mode `wifi-iface` per radio (adopted whatever its name, else `uglymesh_2g`/`uglymesh_5g` are created), and `channel`, `htmode`, `country`, `distance`, `disabled` on the two radios.
 * `babeld`: sections named `uglymesh_*` (two interfaces and four redistribute filters) plus `ubus_bindings` (and `local_port`, if missing) on the first `general` section. Other sections are kept and ordered before UglyMesh's final "deny other local routes" filter, so a local `redistribute` filter (e.g. for a hand-set LAN or a WAN default route) takes effect.
 * `dhcp`: the dnsmasq `local`, `domain`, `expandhosts`, `localservice`, `rebind_protection`, `serversfile` options, the mesh `rebind_domain` entries and the `upstream_dns` `server` entries (others, like a hand-set `/gcs.uglydrone.com/` rebind exception, are kept); `lan` RA/DHCP modes.
 * `firewall`: the `mesh` zone (its members are added, not replaced; `masq` is only set when the zone is created), the lan↔mesh and mesh→wan forwardings, and the `Allow-Mesh-All` rule.

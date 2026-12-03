@@ -80,6 +80,17 @@ validate_htmode() {
     echo "$1" | grep -qE '^((HT|VHT|HE|EHT)(20|40|80|160|320)|NOHT)$'
 }
 
+# Check link distance in metres (wifi-device 'distance': ACK timeout/slot
+# time for long links), 1..100000
+validate_distance() {
+    echo "$1" | grep -qE '^[0-9]+$' && [ "$1" -ge 1 ] && [ "$1" -le 100000 ]
+}
+
+# Check a Babel interface cost (babeld rxcost), 1..65534
+validate_rxcost() {
+    echo "$1" | grep -qE '^[0-9]+$' && [ "$1" -ge 1 ] && [ "$1" -le 65534 ]
+}
+
 # ---------------------------------------------------------------------------
 # IPv4 LAN helpers
 # ---------------------------------------------------------------------------

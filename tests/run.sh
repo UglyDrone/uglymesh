@@ -102,6 +102,9 @@ INFO=$(ipv4_parse_cidr "$DERIVED")
 eq "lan ipaddr = router/26" "$(g network.lan.ipaddr)" "$(echo "$INFO" | cut -d' ' -f2)/26"
 eq "netmask removed" "$(g network.lan.netmask)" ""
 eq "babeld lan4 filter" "$(g babeld.uglymesh_lan4.ip)" "$DERIVED"
+eq "babeld 5 GHz: wireless, cost from loss" "$(g babeld.uglymesh_batmesh.type) $(g babeld.uglymesh_batmesh.rxcost)" "wireless 256"
+eq "babeld 2.4 GHz: wireless, higher base cost" "$(g babeld.uglymesh_batmesh2.type) $(g babeld.uglymesh_batmesh2.rxcost)" "wireless 384"
+eq "no distance unless configured" "$(g wireless.radio0.distance)$(g wireless.radio1.distance)" ""
 eq "babeld order" "$(babeld_order)" "uglymesh_general uglymesh_batmesh uglymesh_batmesh2 uglymesh_ula64 uglymesh_lan4 uglymesh_default4 uglymesh_deny_local "
 eq "servers-file configured" "$(g dhcp.@dnsmasq[0].serversfile)" "/tmp/uglymesh/babeldns.servers"
 check "servers-file created" test -f /tmp/uglymesh/babeldns.servers
@@ -177,6 +180,7 @@ eq "legacy babeld adopted, local filter before deny" "$(babeld_order | cut -d' '
 eq "firewall forwardings not duplicated" "$(uci show firewall | grep -c '=forwarding')" "4"
 eq "no duplicate filters" "$(uci show babeld | grep -c '=filter')" "5"
 eq "no duplicate interfaces" "$(uci show babeld | grep -c '=interface')" "2"
+eq "legacy wired 5 GHz becomes wireless" "$(g babeld.uglymesh_batmesh.type)" "wireless"
 eq "one general section" "$(uci show babeld | grep -c '=general')" "1"
 # Rename the node: old owned rebind entries go, local ones stay
 uglymesh join --id maneta-cc --no-rollback </dev/null >/dev/null 2>&1
@@ -264,6 +268,23 @@ eq "2.4 GHz mesh: no 802.11s forwarding" "$(g wireless.uglymesh_2g.mesh_fwding)"
 eq "5 GHz mesh: no 802.11s forwarding" "$(g wireless.uglymesh_5g.mesh_fwding)" "0"
 checknot "bad htmode rejected" uglymesh join --5g-htmode HE33 --no-rollback
 checknot "bad country rejected" uglymesh join --country usa --no-rollback
+
+section "link distance and Babel costs"
+reset
+uglymesh join $JOIN --distance 6000 --no-rollback </dev/null >/dev/null 2>&1
+eq "distance stored" "$(g uglymesh.main.distance)" "6000"
+eq "distance on both radios" "$(g wireless.radio0.distance) $(g wireless.radio1.distance)" "6000 6000"
+uglymesh join --no-rollback </dev/null >/dev/null 2>&1
+eq "re-join keeps distance" "$(g wireless.radio1.distance)" "6000"
+checknot "bad distance rejected" uglymesh join --distance 6km --no-rollback
+checknot "zero distance rejected" uglymesh join --distance 0 --no-rollback
+eq "rejected join changed nothing" "$(g uglymesh.main.distance)" "6000"
+uci set uglymesh.radio24.babel_rxcost=300; uci set uglymesh.radio5.babel_rxcost=200; uci commit uglymesh
+uglymesh apply --no-rollback </dev/null >/dev/null 2>&1
+eq "custom Babel costs" "$(g babeld.uglymesh_batmesh.rxcost) $(g babeld.uglymesh_batmesh2.rxcost)" "200 300"
+uci set uglymesh.radio5.babel_rxcost=cheap; uci commit uglymesh
+checknot "bad babel_rxcost rejected" uglymesh apply --no-rollback
+eq "rejected apply changed nothing" "$(g babeld.uglymesh_batmesh.rxcost)" "200"
 
 # --- rollback ----------------------------------------------------------------------
 section "apply with rollback: confirm"

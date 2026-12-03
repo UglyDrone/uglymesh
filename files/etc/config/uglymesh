@@ -8,6 +8,9 @@ config core 'main'
 	option ipv4_lan ''
 	# Wi-Fi regulatory country for both radios (e.g. US); unset = leave as is
 	#option country 'US'
+	# Longest expected link in metres, sets both radios' ACK timing; the
+	# default timing fails beyond a few km (e.g. 6000 for 2-3 mile air links)
+	#option distance '6000'
 	# Upstream DNS for public names on nodes without a WAN (dnsmasq server=)
 	#list upstream_dns '192.168.2.1'
 	# Seconds to confirm a join/apply before it is rolled back (0 = never)
@@ -21,9 +24,12 @@ config radio 'radio24'
 	option mesh_id 'uglymesh'
 	option channel '6'
 	#option htmode 'HE20'
+	# Babel cost of a clean link on this band (default 384, 5 GHz 256)
+	#option babel_rxcost '384'
 
 config radio 'radio5'
 	option band '5g'
 	option mesh_id 'uglymesh'
 	option channel '149'
 	#option htmode 'HE80'
+	#option babel_rxcost '256'

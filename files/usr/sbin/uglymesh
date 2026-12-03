@@ -11,8 +11,8 @@ Usage:
   uglymesh join [--domain <domain>] [--mesh-id <id>] [--mesh-key <key>]
                 [--2g-channel <chan>] [--5g-channel <chan>] [--id <node-id>]
                 [--ipv4-lan <cidr> | --renumber] [--country <CC>]
-                [--2g-htmode <mode>] [--5g-htmode <mode>] [--upstream-dns <ip>]
-                [--timeout <s> | --no-rollback]
+                [--2g-htmode <mode>] [--5g-htmode <mode>] [--distance <m>]
+                [--upstream-dns <ip>] [--timeout <s> | --no-rollback]
   uglymesh apply [--timeout <s> | --no-rollback]
   uglymesh confirm
   uglymesh rollback
@@ -44,6 +44,8 @@ Options for join (each defaults to the value already in /etc/config/uglymesh):
   --country <CC>         Wi-Fi regulatory country for both radios (e.g. US)
   --2g-htmode <mode>     2.4 GHz htmode (e.g. HE20, HE40)
   --5g-htmode <mode>     5 GHz htmode (e.g. HE20, HE80)
+  --distance <m>         Longest expected link in metres, for both radios'
+                         ACK timing (e.g. 6000 for 2-3 mile air links)
   --upstream-dns <ip>    Upstream DNS server for public names (repeatable),
                          for nodes without a WAN
 
@@ -250,7 +252,7 @@ cmd_apply() {
 
 cmd_join() {
     local DOMAIN MESH_ID MESH_KEY CHAN_2G CHAN_5G NODE_ID=""
-    local IPV4_ARG="" RENUMBER=0 COUNTRY HT_2G HT_5G UPSTREAM="" UPSTREAM_SET=0
+    local IPV4_ARG="" RENUMBER=0 COUNTRY HT_2G HT_5G DISTANCE UPSTREAM="" UPSTREAM_SET=0
     local TIMEOUT
     DOMAIN=$(uci -q get uglymesh.main.base_domain)
     MESH_ID=$(uci -q get uglymesh.main.mesh_id)
@@ -260,6 +262,7 @@ cmd_join() {
     COUNTRY=$(uci -q get uglymesh.main.country)
     HT_2G=$(uci -q get uglymesh.radio24.htmode)
     HT_5G=$(uci -q get uglymesh.radio5.htmode)
+    DISTANCE=$(uci -q get uglymesh.main.distance)
     TIMEOUT=$(rollback_timeout_default)
 
     while [ $# -gt 0 ]; do
@@ -275,6 +278,7 @@ cmd_join() {
             --country) COUNTRY="$2"; shift 2 ;;
             --2g-htmode) HT_2G="$2"; shift 2 ;;
             --5g-htmode) HT_5G="$2"; shift 2 ;;
+            --distance) DISTANCE="$2"; shift 2 ;;
             --upstream-dns) UPSTREAM="$UPSTREAM $2"; UPSTREAM_SET=1; shift 2 ;;
             --timeout) TIMEOUT=$(parse_timeout "$2") || exit 1; shift 2 ;;
             --no-rollback) TIMEOUT=0; shift ;;
@@ -299,6 +303,7 @@ cmd_join() {
     [ -z "$COUNTRY" ] || validate_country "$COUNTRY" || { echo "Error: Invalid country '$COUNTRY' (e.g. US)."; exit 1; }
     [ -z "$HT_2G" ] || validate_htmode "$HT_2G" || { echo "Error: Invalid 2.4 GHz htmode '$HT_2G'."; exit 1; }
     [ -z "$HT_5G" ] || validate_htmode "$HT_5G" || { echo "Error: Invalid 5 GHz htmode '$HT_5G'."; exit 1; }
+    [ -z "$DISTANCE" ] || validate_distance "$DISTANCE" || { echo "Error: Invalid distance '$DISTANCE' (metres, 1-100000)."; exit 1; }
     if [ -n "$IPV4_ARG" ] && [ "$RENUMBER" = "1" ]; then
         echo "Error: --ipv4-lan and --renumber are mutually exclusive."
         exit 1
@@ -356,6 +361,7 @@ cmd_join() {
         uci set uglymesh.main.ula_prefix="$ULA"
         uci set uglymesh.main.ipv4_lan="$IPV4_LAN"
         if [ -n "$COUNTRY" ]; then uci set uglymesh.main.country="$COUNTRY"; fi
+        if [ -n "$DISTANCE" ]; then uci set uglymesh.main.distance="$DISTANCE"; fi
         if [ "$UPSTREAM_SET" = "1" ]; then
             local s
             uci -q delete uglymesh.main.upstream_dns
@@ -563,12 +569,14 @@ cmd_status() {
     echo "  5 GHz interface (${RADIO_5G}, ${DEV_5G}):"
     echo "    channel:             ${CHAN_5G:-(unknown)}"
     echo "    htmode / country:    $(uci -q get wireless.${RADIO_5G}.htmode || echo "(default)") / $(uci -q get wireless.${RADIO_5G}.country || echo "(default)")"
+    echo "    distance:            $(uci -q get wireless.${RADIO_5G}.distance || echo "(default)")"
     echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
     echo "    peer count:          ${PEERS_5G}"
     get_batman_neighbors "batmesh"
     echo "  2.4 GHz interface (${RADIO_2G}, ${DEV_2G}):"
     echo "    channel:             ${CHAN_2G:-(unknown)}"
     echo "    htmode / country:    $(uci -q get wireless.${RADIO_2G}.htmode || echo "(default)") / $(uci -q get wireless.${RADIO_2G}.country || echo "(default)")"
+    echo "    distance:            $(uci -q get wireless.${RADIO_2G}.distance || echo "(default)")"
     echo "    mesh status:         $([ "$JOINED" = "1" ] && echo "joined" || echo "not joined")"
     echo "    peer count:          ${PEERS_2G}"
     get_batman_neighbors "batmesh2"

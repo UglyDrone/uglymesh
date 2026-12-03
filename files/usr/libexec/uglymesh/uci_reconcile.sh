@@ -52,11 +52,18 @@ MESH_KEY=$(uci -q get uglymesh.main.mesh_key)
 IPV4_LAN=$(uci -q get uglymesh.main.ipv4_lan)
 UPSTREAM_DNS=$(uci -q get uglymesh.main.upstream_dns)
 COUNTRY=$(uci -q get uglymesh.main.country)
+DISTANCE=$(uci -q get uglymesh.main.distance)
 
 CHAN_2G=$(uci -q get uglymesh.radio24.channel)
 CHAN_5G=$(uci -q get uglymesh.radio5.channel)
 HTMODE_2G=$(uci -q get uglymesh.radio24.htmode)
 HTMODE_5G=$(uci -q get uglymesh.radio5.htmode)
+# Babel base cost of a loss-free link per band; packet loss raises it. 5 GHz
+# is preferred while it is clean, 2.4 GHz takes over as 5 GHz degrades.
+RXCOST_2G=$(uci -q get uglymesh.radio24.babel_rxcost)
+RXCOST_5G=$(uci -q get uglymesh.radio5.babel_rxcost)
+RXCOST_2G=${RXCOST_2G:-384}
+RXCOST_5G=${RXCOST_5G:-256}
 
 # Validate everything before touching any config
 if [ -z "$NODE_ID" ] || [ -z "$BASE_DOMAIN" ] || [ -z "$MESH_ID" ] || [ -z "$MESH_KEY" ] || [ -z "$IPV4_LAN" ]; then
@@ -76,6 +83,9 @@ ROUTER_CIDR="${ROUTER_IP}/${LAN_LEN}"
 [ -z "$COUNTRY" ] || validate_country "$COUNTRY" || fail "Invalid country '$COUNTRY' (two-letter code, e.g. US)."
 [ -z "$HTMODE_2G" ] || validate_htmode "$HTMODE_2G" || fail "Invalid 2.4 GHz htmode '$HTMODE_2G'."
 [ -z "$HTMODE_5G" ] || validate_htmode "$HTMODE_5G" || fail "Invalid 5 GHz htmode '$HTMODE_5G'."
+[ -z "$DISTANCE" ] || validate_distance "$DISTANCE" || fail "Invalid distance '$DISTANCE' (metres, 1-100000)."
+validate_rxcost "$RXCOST_2G" || fail "Invalid 2.4 GHz babel_rxcost '$RXCOST_2G' (1-65534)."
+validate_rxcost "$RXCOST_5G" || fail "Invalid 5 GHz babel_rxcost '$RXCOST_5G' (1-65534)."
 for s in $UPSTREAM_DNS; do
     echo "$s" | grep -qE '^(/[^/]*/)?[0-9A-Fa-f:.]+(#[0-9]+)?$' \
         || fail "Invalid upstream_dns '$s' (expected an IP, IP#port or /domain/IP)."
@@ -100,6 +110,7 @@ reconcile_radio() {
     [ -n "$chan" ] && uci set wireless."${radio}".channel="${chan}"
     [ -n "$htmode" ] && uci set wireless."${radio}".htmode="${htmode}"
     [ -n "$COUNTRY" ] && uci set wireless."${radio}".country="${COUNTRY}"
+    [ -n "$DISTANCE" ] && uci set wireless."${radio}".distance="${DISTANCE}"
     uci set wireless."${radio}".disabled='0'
 }
 reconcile_radio "$RADIO_2G" "$CHAN_2G" "$HTMODE_2G"
@@ -337,11 +348,16 @@ uci commit babeld
 
 babeld_adopt uglymesh_batmesh interface match_if_batmesh
 uci set babeld.uglymesh_batmesh.ifname='batmesh'
-uci set babeld.uglymesh_batmesh.type='wired'
+# Both bands are radio links: 'wireless' makes babeld estimate the cost from
+# hello loss. ('wired' would keep a fading 5 GHz link at a fixed cost and
+# preferred until it dropped completely.)
+uci set babeld.uglymesh_batmesh.type='wireless'
+uci set babeld.uglymesh_batmesh.rxcost="$RXCOST_5G"
 
 babeld_adopt uglymesh_batmesh2 interface match_if_batmesh2
 uci set babeld.uglymesh_batmesh2.ifname='batmesh2'
 uci set babeld.uglymesh_batmesh2.type='wireless'
+uci set babeld.uglymesh_batmesh2.rxcost="$RXCOST_2G"
 
 babeld_adopt uglymesh_ula64 filter match_ula64
 uci set babeld.uglymesh_ula64.type='redistribute'
