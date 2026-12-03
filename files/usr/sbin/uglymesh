@@ -109,9 +109,12 @@ arm_rollback_timer() {
 }
 
 # Roll back now. Whoever renames the pending marker first (this or a
-# concurrent confirm) wins.
+# concurrent confirm) wins. With "reboot" (the timer: nobody confirmed, so
+# the node is presumably unreachable) the configs are restored and the node
+# rebooted, the one reset that reliably brings back radios and batman-adv;
+# otherwise the services are restarted.
 do_rollback() {
-    local why="$1"
+    local why="$1" mode="$2"
     if ! mv "$UGLYMESH_ROLLBACK_DIR/pending" "$UGLYMESH_ROLLBACK_DIR/rolling-back" 2>/dev/null; then
         echo "Nothing to roll back (no unconfirmed join/apply)."
         return 1
@@ -120,6 +123,12 @@ do_rollback() {
     echo "Rolling back to the configuration before the last join/apply (${why})."
     rollback_restore_files
     rollback_clear
+    if [ "$mode" = "reboot" ]; then
+        log_warn "Previous configuration restored; rebooting"
+        sync
+        reboot
+        return 0
+    fi
     ensure_runtime_files
     restart_mesh_services
     log_info "Rollback complete"
@@ -149,7 +158,7 @@ cmd_rollback() {
             sleep 1
         done
         rollback_pending || return 0
-        do_rollback "not confirmed in time"
+        do_rollback "not confirmed in time" reboot
         return $?
     fi
     do_rollback "requested"
@@ -418,9 +427,15 @@ cmd_status() {
         FULL_DOMAIN="(none)"
     fi
 
-    # IPv6 LAN prefix calculation
+    # IPv6 LAN prefix: the ULA /64 assigned to the LAN, else the default guess
     local IPV6_LAN=""
-    if [ -n "$ULA" ]; then
+    local LAN_STATUS PFX_ADDR PFX_MASK
+    LAN_STATUS=$(ubus call network.interface.lan status 2>/dev/null)
+    PFX_ADDR=$(echo "$LAN_STATUS" | jsonfilter -e '@["ipv6-prefix-assignment"][@.address ~ "^f[cd]"].address' 2>/dev/null | head -n1)
+    PFX_MASK=$(echo "$LAN_STATUS" | jsonfilter -e '@["ipv6-prefix-assignment"][@.address ~ "^f[cd]"].mask' 2>/dev/null | head -n1)
+    if [ -n "$PFX_ADDR" ] && [ -n "$PFX_MASK" ]; then
+        IPV6_LAN="${PFX_ADDR}/${PFX_MASK}"
+    elif [ -n "$ULA" ]; then
         IPV6_LAN=$(echo "$ULA" | sed 's/::\/48/:60::\/64/')
     fi
 

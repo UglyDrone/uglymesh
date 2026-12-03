@@ -29,7 +29,9 @@ for s in network dnsmasq babeld firewall babeldns; do
     chmod +x /etc/init.d/$s
 done
 # rm first: these may be symlinks to busybox
-rm -f /sbin/wifi /usr/bin/logger
+rm -f /sbin/wifi /usr/bin/logger /sbin/reboot
+printf '#!/bin/sh\necho "reboot $*" >> /tmp/services.log\n' > /sbin/reboot
+chmod +x /sbin/reboot
 printf '#!/bin/sh\necho "wifi $*" >> /tmp/services.log\n' > /sbin/wifi
 printf '#!/bin/sh\necho "logger $*" >> /tmp/logger.log\n' > /usr/bin/logger
 chmod +x /sbin/wifi /usr/bin/logger
@@ -104,6 +106,15 @@ eq "babeld order" "$(babeld_order)" "uglymesh_general uglymesh_batmesh uglymesh_
 eq "servers-file configured" "$(g dhcp.@dnsmasq[0].serversfile)" "/tmp/uglymesh/babeldns.servers"
 check "servers-file created" test -f /tmp/uglymesh/babeldns.servers
 eq "rebind domains" "$(g dhcp.@dnsmasq[0].rebind_domain)" "manet /manet/ maneta-cccd.manet /maneta-cccd.manet/"
+eq "5 GHz radio joins batman via meshif" "$(g wireless.uglymesh_5g.network)" "meshif"
+eq "2.4 GHz radio joins batman via meshif2 (not br-lan)" "$(g wireless.uglymesh_2g.network)" "meshif2"
+eq "2.4 GHz mesh mtu" "$(g wireless.uglymesh_2g.mtu)" "1532"
+eq "meshif names no device" "$(g network.meshif.device)" ""
+eq "meshif2 names no device" "$(g network.meshif2.device)" ""
+eq "mesh interface proto" "$(g network.mesh.proto)" "none"
+eq "batman gw_mode default" "$(g network.batmesh.gw_mode)" "off"
+eq "ip6hint default" "$(g network.lan.ip6hint)" "64"
+eq "mesh zone masq on a new zone" "$(uci -q get firewall.$(uci show firewall | sed -n "s/^firewall\.\([^.]*\)\.name='mesh'$/\1/p").masq)" "1"
 eq "no rollback left behind with --no-rollback" "$(ls /etc/uglymesh 2>/dev/null)" ""
 has "services restarted" "$(cat /tmp/services.log)" "dnsmasq restart"
 
@@ -180,6 +191,34 @@ uglymesh join --ipv4-lan 10.9.9.0/26 --no-rollback </dev/null >/dev/null 2>&1
 eq "extra LAN address kept" "$(g network.lan.ipaddr)" "10.9.9.1/26 172.16.0.1/24"
 eq "babeld lan4 follows" "$(g babeld.uglymesh_lan4.ip)" "10.9.9.0/26"
 
+section "adopting a hand-configured gateway (like maneta-001)"
+reset
+uci set network.lan.ipaddr=192.168.1.1; uci commit network
+uci set network.mesh=interface; uci set network.mesh.proto=static; uci set network.mesh.device=batmesh
+uci set network.batmesh=interface; uci set network.batmesh.proto=batadv; uci set network.batmesh.gw_mode=server
+uci set network.meshif=interface; uci set network.meshif.proto=batadv_hardif; uci set network.meshif.master=batmesh; uci set network.meshif.device=phy1-mesh0
+uci set network.meshif2=interface; uci set network.meshif2.proto=batadv_hardif; uci set network.meshif2.master=batmesh2; uci set network.meshif2.device=phy0-mesh0
+uci commit network
+uci set wireless.default_radio0.mode=mesh; uci set wireless.default_radio0.network=lan; uci set wireless.default_radio0.mesh_id=uglymesh
+uci set wireless.wifinet1=wifi-iface; uci set wireless.wifinet1.device=radio1; uci set wireless.wifinet1.mode=mesh; uci set wireless.wifinet1.network=meshif
+uci commit wireless
+printf "config general\n\toption local_port '33129'\n\toption 'ubus_bindings' 'true'\n" > /etc/config/babeld
+Z=$(uci add firewall zone); uci set firewall.$Z.name=mesh; uci set firewall.$Z.masq=0; uci add_list firewall.$Z.network=mesh; uci commit firewall
+uci set uglymesh.main.lan_ip6hint=none; uci commit uglymesh
+OUT=$(uglymesh join $JOIN --id maneta-001 --ipv4-lan 192.168.1.1/24 --no-rollback </dev/null 2>&1)
+has "join succeeded" "$OUT" "Successfully joined"
+eq "LAN kept" "$(g network.lan.ipaddr)" "192.168.1.1/24"
+eq "2.4 GHz mesh moved out of br-lan to meshif2" "$(g wireless.default_radio0.network)" "meshif2"
+eq "existing 5 GHz mesh iface reused" "$(g wireless.wifinet1.network)" "meshif"
+eq "no extra mesh wifi-ifaces" "$(uci show wireless | grep -c "mode='mesh'")" "2"
+eq "devices dropped from the hardifs" "$(g network.meshif.device)$(g network.meshif2.device)" ""
+eq "gw_mode server kept" "$(g network.batmesh.gw_mode)" "server"
+eq "mesh proto static kept" "$(g network.mesh.proto)" "static"
+eq "babeld local_port kept" "$(g babeld.@general[0].local_port)" "33129"
+eq "mesh zone masq 0 kept" "$(g firewall.$Z.masq)" "0"
+eq "no ip6hint with lan_ip6hint none" "$(g network.lan.ip6hint)" ""
+eq "hostname" "$(g system.@system[0].hostname)" "maneta-001"
+
 section "legacy dnsmasq confdir/conf_file removed"
 reset
 uci set dhcp.@dnsmasq[0].confdir=/tmp/uglymesh
@@ -236,8 +275,10 @@ uci set uglymesh.main.ipv4_lan=10.77.0.0/24; uci commit uglymesh
 SNAP_UGLY=$(md5sum /etc/config/uglymesh)
 uglymesh apply --timeout 2 </dev/null >/dev/null 2>&1
 eq "applied" "$(g network.lan.ipaddr)" "10.77.0.1/24"
+rm -f /tmp/services.log
 i=0; while [ -f /etc/uglymesh/rollback/pending ] && [ $i -lt 15 ]; do sleep 1; i=$((i + 1)); done
 sleep 1
+eq "timer rollback reboots instead of reloading services" "$(cat /tmp/services.log 2>/dev/null)" "reboot "
 checknot "pending cleared by timer" test -e /etc/uglymesh/rollback/pending
 eq "network restored" "$(md5sum /etc/config/network)" "$(echo "$SNAP" | grep /network)"
 eq "babeld restored" "$(md5sum /etc/config/babeld)" "$(echo "$SNAP" | grep /babeld)"

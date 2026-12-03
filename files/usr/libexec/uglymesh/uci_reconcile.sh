@@ -107,32 +107,51 @@ reconcile_radio "$RADIO_5G" "$CHAN_5G" "$HTMODE_5G"
 
 # 802.11s only provides single-hop peer links (mesh_fwding=0); multi-hop
 # forwarding is batman-adv's job, so the two do not route on top of each other.
+#
+# Each mesh wifi-iface is attached to its batadv_hardif interface (network
+# meshif / meshif2), the way OpenWrt wires batman-adv over Wi-Fi: netifd then
+# re-adds the radio to batman whenever the wifi interface is recreated (any
+# wireless change + network reload). Older versions named the device in the
+# hardif and put the wifi-iface in 'lan mesh' / 'mesh'; after a reload the
+# 2.4 GHz radio ended up in br-lan and batman lost both radios until reboot.
+
+# First mesh-mode wifi-iface on a radio (hand-made ones are adopted)
+find_mesh_iface() {
+    local sec
+    for sec in $(uci -X -q show wireless | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+        if [ "$(uci -q get wireless."$sec".device)" = "$1" ] && [ "$(uci -q get wireless."$sec".mode)" = "mesh" ]; then
+            echo "$sec"
+            return 0
+        fi
+    done
+}
 
 # Reconcile or create wifi-iface for 2.4G mesh
-IF_2G=$(uci -q show wireless | grep "\.device='${RADIO_2G}'" | grep "\.mode='mesh'" | head -n1 | cut -d'.' -f2)
+IF_2G=$(find_mesh_iface "$RADIO_2G")
 if [ -z "$IF_2G" ]; then
     IF_2G="uglymesh_2g"
     uci set wireless."${IF_2G}"=wifi-iface
 fi
 uci set wireless."${IF_2G}".device="${RADIO_2G}"
 uci set wireless."${IF_2G}".mode='mesh'
-uci set wireless."${IF_2G}".network='lan mesh'
+uci set wireless."${IF_2G}".network='meshif2'
 uci set wireless."${IF_2G}".encryption='sae'
 uci set wireless."${IF_2G}".mesh_id="${MESH_ID}"
 uci set wireless."${IF_2G}".key="${MESH_KEY}"
 uci set wireless."${IF_2G}".mesh_fwding='0'
 uci set wireless."${IF_2G}".mesh_rssi_threshold='0'
+uci set wireless."${IF_2G}".mtu='1532'
 uci set wireless."${IF_2G}".disabled='0'
 
 # Reconcile or create wifi-iface for 5G mesh
-IF_5G=$(uci -q show wireless | grep "\.device='${RADIO_5G}'" | grep "\.mode='mesh'" | head -n1 | cut -d'.' -f2)
+IF_5G=$(find_mesh_iface "$RADIO_5G")
 if [ -z "$IF_5G" ]; then
     IF_5G="uglymesh_5g"
     uci set wireless."${IF_5G}"=wifi-iface
 fi
 uci set wireless."${IF_5G}".device="${RADIO_5G}"
 uci set wireless."${IF_5G}".mode='mesh'
-uci set wireless."${IF_5G}".network='mesh'
+uci set wireless."${IF_5G}".network='meshif'
 uci set wireless."${IF_5G}".encryption='sae'
 uci set wireless."${IF_5G}".mesh_id="${MESH_ID}"
 uci set wireless."${IF_5G}".key="${MESH_KEY}"
@@ -148,7 +167,13 @@ log_info "Reconciling network interfaces and IPv4 LAN (${LAN_NET}, router ${ROUT
 
 uci set network.lan.proto='static'
 uci set network.lan.ip6assign='60'
-uci set network.lan.ip6hint='64'
+# IPv6 LAN sub-prefix hint (default 64 -> <ula>:60::/64); 'none' leaves the
+# LAN without a hint, e.g. to keep an adopted router's existing prefix
+LAN_IP6HINT=$(uci -q get uglymesh.main.lan_ip6hint)
+case "${LAN_IP6HINT:-64}" in
+    none) uci -q delete network.lan.ip6hint ;;
+    *) uci set network.lan.ip6hint="${LAN_IP6HINT:-64}" ;;
+esac
 
 # The LAN router address is owned by UglyMesh; other addresses on the LAN
 # are kept. Without a record of what we set last time (first run of this
@@ -175,16 +200,14 @@ done
 uci -q get uglymesh.owned >/dev/null || uci set uglymesh.owned=owned
 uci set uglymesh.owned.lan_ipaddr="${ROUTER_CIDR}"
 
-# Derive hardif mesh device names based on radio phys
-PHY_5G=$(echo "$RADIO_5G" | sed 's/radio/phy/')
-DEV_5G_HARDIF="${PHY_5G}-mesh0"
+# Mesh interfaces. Policy options an operator may have changed on an adopted
+# router (proto of mesh/mesh2, batman gw_mode) are only set when missing.
+set_if_unset() {
+    [ -n "$(uci -q get "$1")" ] || uci set "$1=$2"
+}
 
-PHY_2G=$(echo "$RADIO_2G" | sed 's/radio/phy/')
-DEV_2G_HARDIF="${PHY_2G}-mesh0"
-
-# Ensure batmesh & batmesh2 and their batadv_hardif bindings exist
 uci set network.mesh=interface
-uci set network.mesh.proto='none'
+set_if_unset network.mesh.proto 'none'
 uci set network.mesh.device='batmesh'
 uci -q delete network.mesh.type
 uci set network.mesh.multipath='off'
@@ -194,18 +217,19 @@ uci set network.batmesh.proto='batadv'
 uci set network.batmesh.routing_algo='BATMAN_V'
 uci set network.batmesh.bridge_loop_avoidance='0'
 uci set network.batmesh.distributed_arp_table='1'
-uci set network.batmesh.gw_mode='off'
+set_if_unset network.batmesh.gw_mode 'off'
 uci set network.batmesh.hop_penalty='30'
 
+# The 5 GHz radio joins via wireless network='meshif' (no device here)
 uci set network.meshif=interface
 uci set network.meshif.proto='batadv_hardif'
 uci set network.meshif.master='batmesh'
-uci set network.meshif.device="${DEV_5G_HARDIF}"
+uci -q delete network.meshif.device
 uci set network.meshif.mtu='1532'
 uci set network.meshif.multipath='off'
 
 uci set network.mesh2=interface
-uci set network.mesh2.proto='none'
+set_if_unset network.mesh2.proto 'none'
 uci set network.mesh2.device='batmesh2'
 uci -q delete network.mesh2.type
 uci set network.mesh2.multipath='off'
@@ -215,13 +239,14 @@ uci set network.batmesh2.proto='batadv'
 uci set network.batmesh2.routing_algo='BATMAN_V'
 uci set network.batmesh2.bridge_loop_avoidance='0'
 uci set network.batmesh2.distributed_arp_table='1'
-uci set network.batmesh2.gw_mode='off'
+set_if_unset network.batmesh2.gw_mode 'off'
 uci set network.batmesh2.hop_penalty='30'
 
+# The 2.4 GHz radio joins via wireless network='meshif2' (no device here)
 uci set network.meshif2=interface
 uci set network.meshif2.proto='batadv_hardif'
 uci set network.meshif2.master='batmesh2'
-uci set network.meshif2.device="${DEV_2G_HARDIF}"
+uci -q delete network.meshif2.device
 uci set network.meshif2.mtu='1532'
 uci set network.meshif2.multipath='off'
 
@@ -291,7 +316,7 @@ if [ -z "$GENERAL" ]; then
     GENERAL="uglymesh_general"
     uci set babeld.$GENERAL=general
 fi
-uci set babeld.$GENERAL.local_port='33123'
+[ -n "$(uci -q get babeld.$GENERAL.local_port)" ] || uci set babeld.$GENERAL.local_port='33123'
 uci set babeld.$GENERAL.ubus_bindings='true'
 uci commit babeld
 
@@ -390,12 +415,12 @@ if [ -z "$MESH_ZONE" ]; then
 fi
 if [ -z "$MESH_ZONE" ]; then
     MESH_ZONE=$(uci add firewall zone)
+    uci set firewall."${MESH_ZONE}".masq='1'
 fi
 uci set firewall."${MESH_ZONE}".name='mesh'
 uci set firewall."${MESH_ZONE}".input='ACCEPT'
 uci set firewall."${MESH_ZONE}".output='ACCEPT'
 uci set firewall."${MESH_ZONE}".forward='ACCEPT'
-uci set firewall."${MESH_ZONE}".masq='1'
 
 # Mesh zone members (local additions are kept)
 uci_list_ensure firewall."${MESH_ZONE}".network 'mesh'

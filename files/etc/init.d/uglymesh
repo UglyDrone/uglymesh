@@ -6,7 +6,8 @@
 #   an unconfirmed `uglymesh join/apply`, restores the previous configs
 #   before networking comes up.
 # start: while a join/apply is unconfirmed, runs the rollback timer
-#   (`uglymesh rollback --wait`) under procd, so it survives the SSH session.
+#   (`uglymesh rollback --wait`) under procd, so it survives the SSH session;
+#   when it expires it restores the previous configs and reboots.
 
 START=12
 USE_PROCD=1
