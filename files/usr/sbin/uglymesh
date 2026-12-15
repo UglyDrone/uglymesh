@@ -433,15 +433,13 @@ cmd_status() {
         FULL_DOMAIN="(none)"
     fi
 
-    # IPv6 LAN prefix: the ULA /64 assigned to the LAN, else the default guess
+    # IPv6 LAN prefix: the ULA prefix assigned to the LAN from our own /48 (the LAN
+    # can also hold ULA prefixes delegated over a WAN), else the default guess
     local IPV6_LAN=""
-    local LAN_STATUS PFX_ADDR PFX_MASK
-    LAN_STATUS=$(ubus call network.interface.lan status 2>/dev/null)
-    PFX_ADDR=$(echo "$LAN_STATUS" | jsonfilter -e '@["ipv6-prefix-assignment"][@.address ~ "^f[cd]"].address' 2>/dev/null | head -n1)
-    PFX_MASK=$(echo "$LAN_STATUS" | jsonfilter -e '@["ipv6-prefix-assignment"][@.address ~ "^f[cd]"].mask' 2>/dev/null | head -n1)
-    if [ -n "$PFX_ADDR" ] && [ -n "$PFX_MASK" ]; then
-        IPV6_LAN="${PFX_ADDR}/${PFX_MASK}"
-    elif [ -n "$ULA" ]; then
+    if command -v ucode >/dev/null && command -v ubus >/dev/null; then
+        IPV6_LAN=$(ucode /usr/libexec/uglymesh/status.uc lan-prefix "$ULA" 2>/dev/null)
+    fi
+    if [ -z "$IPV6_LAN" ] && [ -n "$ULA" ]; then
         IPV6_LAN=$(echo "$ULA" | sed 's/::\/48/:60::\/64/')
     fi
 
@@ -657,6 +655,11 @@ cmd_status() {
         echo "  local / advertised:    ${LOCAL_ROUTES:-0} routes"
         echo "  received routes:       ${RECEIVED_ROUTES:-0} routes"
         echo "  selected / installed:  ${INSTALLED_ROUTES:-0} routes"
+        # The other routers and the IPv4 address to reach each one at
+        if command -v ucode >/dev/null; then
+            echo "  mesh routers:"
+            ucode /usr/libexec/uglymesh/status.uc routers "$UGLYMESH_SERVERS_FILE" 2>/dev/null || echo "    (unavailable)"
+        fi
     else
         echo "  router ID:             (unavailable)"
         echo "  neighbours count:      0"
@@ -670,7 +673,8 @@ cmd_status() {
     echo "DNS"
     AUTH_IP=""
     if [ -n "$IPV6_LAN" ]; then
-        AUTH_IP=$(echo "$IPV6_LAN" | sed 's/\/64//')1
+        # <prefix>::1 for a prefix of any length (a LAN prefix ends in "::")
+        AUTH_IP="${IPV6_LAN%/*}1"
     fi
     echo "  local DNS authority:   ${AUTH_IP:-(none)}"
     

@@ -39,6 +39,8 @@ define Package/uglymesh/install
 	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/uci_reconcile.sh $(1)/usr/libexec/uglymesh/uci_reconcile.sh
 	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/babeldns_daemon.uc $(1)/usr/libexec/uglymesh/babeldns_daemon.uc
 	$(INSTALL_DATA) ./files/usr/libexec/uglymesh/babeldns_lib.uc $(1)/usr/libexec/uglymesh/babeldns_lib.uc
+	$(INSTALL_BIN) ./files/usr/libexec/uglymesh/status.uc $(1)/usr/libexec/uglymesh/status.uc
+	$(INSTALL_DATA) ./files/usr/libexec/uglymesh/status_lib.uc $(1)/usr/libexec/uglymesh/status_lib.uc
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/uglymesh $(1)/etc/config/uglymesh
