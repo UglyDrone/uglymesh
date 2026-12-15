@@ -255,6 +255,9 @@ Babel
   local / advertised:    2 routes
   received routes:       3 routes
   selected / installed:  5 routes
+  mesh routers:
+    - drone003.manet: 10.212.9.129 (LAN 10.212.9.128/26), metric 256
+    - rover004.manet: 10.77.3.1 (LAN 10.77.3.0/26), metric 640
 
 DNS
   local DNS authority:   fdd1:e616:cb3a:60::1
@@ -271,6 +274,8 @@ LAN clients
   observed IPv6 NDP neighbours:
     - fdd1:e616:cb3a:60:2e0:4cff:fe68:1e56 (00:e0:4c:68:1e:56)
 ```
+
+`mesh routers` lists every other router whose routes this node installed, one per Babel router ID: the IPv4 address an operator can reach it at (the first address of its LAN, where UglyMesh puts the router), its LAN, `default gateway` when this node's default route goes through it, and the best metric. Its name is the zone babeldns found for its ULA prefix; until babeldns finds one, the router shows by its router ID (e.g. a router with nothing plugged into its LAN: its LAN addresses stay tentative, so it cannot answer the PTR probe). `local DNS authority` is `<LAN prefix>::1`, from the ULA prefix assigned out of this node's own /48, not one delegated over a WAN.
 
 ---
 

@@ -149,6 +149,8 @@ eq "babeld redistributes the /24" "$(g babeld.uglymesh_lan4.ip)" "192.168.2.0/24
 STATUS=$(uglymesh status 2>/dev/null)
 has "status shows real prefix" "$STATUS" "IPv4 LAN /24:          192.168.2.0/24 (router 192.168.2.1)"
 hasnt "status has no hardcoded /26 label" "$STATUS" "IPv4 LAN /26"
+AUTH_LINE=$(echo "$STATUS" | grep "local DNS authority:")
+check "DNS authority is an address, not a prefix (was \"…/601\" for a /60)" sh -c "echo \"$AUTH_LINE\" | grep -qE '::1\$'"
 checknot "invalid --ipv4-lan rejected" uglymesh join --ipv4-lan 192.168.2.0/33 --no-rollback
 
 section "hand-set LAN without ipv4_lan is adopted, not renumbered"
@@ -402,6 +404,17 @@ else
     PASS=$((PASS + $(grep -c '^ok' /tmp/bdns.out)))
     FAIL=$((FAIL + $(grep -c '^FAIL' /tmp/bdns.out) + 0))
     grep -q '^FAIL' /tmp/bdns.out || FAIL=$((FAIL + 1))
+fi
+
+section "status_lib.uc"
+if ucode "$SRC/tests/status_test.uc" > /tmp/status.out 2>&1; then
+    sed 's/^/  /' /tmp/status.out
+    PASS=$((PASS + $(grep -c '^ok' /tmp/status.out)))
+else
+    sed 's/^/  /' /tmp/status.out
+    PASS=$((PASS + $(grep -c '^ok' /tmp/status.out)))
+    FAIL=$((FAIL + $(grep -c '^FAIL' /tmp/status.out) + 0))
+    grep -q '^FAIL' /tmp/status.out || FAIL=$((FAIL + 1))
 fi
 
 echo ""
